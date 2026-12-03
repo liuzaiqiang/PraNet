@@ -9,7 +9,7 @@ set -euo pipefail
 PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "${PROJECT_DIR}"
 # 默认使用指定服务器的 Conda base 与 pranet 环境；启动前必定激活，失败立即退出。
-# 该参数表示 Conda 自身安装根目录，例如 miniconda3 所在位置，而非某个虚拟环境的目录。脚本优先读取用户显式设置的 CONDA_BASE，否则通过 conda i
+# 该参数表示 Conda 自身安装根目录，例如 miniconda3 所在位置，而非某个虚拟环境的目录。脚本优先读取用户显式设置的 CONDA_BASE，显式留空才通过 conda i
 # nfo --base 自动识别已经存在的 Conda 安装。后续 source 其 etc/profile.d/conda.sh，目的在于向非交互 Shell 注册 conda
 #  activate 所依赖的函数。只改变本次脚本进程环境，不安装新的 Conda，不编辑服务器全局配置，也不修改 EMCAD 环境。如果命令找不到或文件不存在，启动器会在正式训
 # 练前停止并说明原因，避免悄悄使用系统 Python 导致依赖或 CUDA 版本混乱。
@@ -17,12 +17,12 @@ CONDA_BASE="${CONDA_BASE-/home/mlf/anaconda3}"
 # 服务器环境路径可填写完整绝对路径，或填写 Conda 环境名；默认是本模型 pranet，不沿用 transunet。
 # Bash 的 ${VAR-default} 仅在变量未设置时使用默认值；显式传 CONDA_BASE= 可要求自动发现当前 base。
 # 如果服务器路径不一样，直接修改以下两行默认值，或在命令前传入环境变量，无须更改任何 Python 代码。
-CONDA_ENV_PREFIX="${CONDA_ENV_PREFIX-${CONDA_BASE:+${CONDA_BASE}/envs/pranet}}"
 if [[ -z "${CONDA_BASE}" ]]; then
   command -v conda >/dev/null || { echo "Conda not found; activate base or set CONDA_BASE" >&2; exit 2; }
   CONDA_BASE="$(conda info --base)"
 fi
-CONDA_ENV_PREFIX="${CONDA_ENV_PREFIX:-${CONDA_BASE}/envs/pranet}"
+CONDA_ENV_PREFIX="${CONDA_ENV_PREFIX-${CONDA_BASE}/envs/pranet}"
+[[ -n "${CONDA_ENV_PREFIX}" ]] || { echo "Empty CONDA_ENV_PREFIX" >&2; exit 2; }
 [[ -f "${CONDA_BASE}/etc/profile.d/conda.sh" ]] || { echo "Invalid CONDA_BASE: ${CONDA_BASE}" >&2; exit 2; }
 source "${CONDA_BASE}/etc/profile.d/conda.sh"
 conda activate "${CONDA_ENV_PREFIX}"
