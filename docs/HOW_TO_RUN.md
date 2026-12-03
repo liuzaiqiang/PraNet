@@ -3,10 +3,9 @@
     git switch codex_deal_1
     git pull --ff-only origin codex_deal_1
     git rev-parse HEAD
-    conda create -n sld_pranet python=3.10
-    conda activate sld_pranet
-按实际 NVIDIA 驱动和 CUDA 情况从 PyTorch 官网选择对应 torch、torchvision 安装命令，不要盲目覆盖 EMCAD 环境。
-    python -m pip install numpy pillow scipy medpy thop
+    bash sh/install_pranet.sh
+等待安装任务自行结束，检查启动输出给出的 exit_code 和 install.log；确认0且实际 CUDA/合成检查通过后执行：
+    conda activate pranet
     python -c "import torch, PIL, medpy, thop; print(torch.__version__, torch.version.cuda, torch.cuda.is_available())"
     nvidia-smi
     python -m compileall -q lib utils run_polyp.py MyTrain.py MyTest.py tests
@@ -51,3 +50,14 @@ ETIS/CVC-300 仅当已有内部统一train/val/test时才允许，名字按真�
 退出码文件不存在不等于成功：任务可能仍运行，也可能监护进程被外部终止。退出码0表示 Python 正常退出，不代表指标或正式科研验收已通过。非0时检查完整日志。停止前先核对 ps 命令行，避免 PID 被系统复用后误杀其他任务：
     kill -TERM "$(cat "$PID_FILE")"
 关闭 Xshell/SSH 通常不影响 nohup 任务，但服务器重启、会话级 cgroup 清理、调度器终止或 GPU 故障仍会中断运行。不要因冒烟测试启动器已返回就立即开始正式训练，应检查 exit_code 和实际报告。
+
+## 环境安装与作者历史权重
+    bash sh/install_pranet.sh
+若 conda 不在 PATH，显式设置服务器真实 base：
+    CONDA_BASE=/absolute/path/to/miniconda3 bash sh/install_pranet.sh
+安装器默认后台，终端输出日志与PID；环境名 pranet，已有同名环境则退出，不覆盖。若安装失败，保留日志，人工处理后再决定是否重建。
+统一入口自动激活 pranet；使用自定义解释器可显式 PYTHON_BIN=/absolute/path/to/python。公开 Res2Net 文件来源是 https://shanghuagao.oss-cn-beijing.aliyuncs.com/res2net/res2net50_v1b_26w_4s-3cf99910.pth ，下载到上四级 pretrained_pth/res2net 后核对可信来源及SHA256。
+作者旧协议（与统一内部协议不同，非正式验收入口）：
+    python MyTrain.py
+    python MyTest.py --pth_path /absolute/path/to/author_state_dict.pth
+默认作者裸权重为上四级 pretrained_pth/pranet/PraNet-19.pth，默认作者历史数据目录为上四级 data/polyp/TrainDataset 和 TestDataset。新旧 checkpoint 格式不同；旧 MyTest 输出根 results/author_runs/唯一ID，MATLAB 评价若使用新结果请设置 AUTHOR_RESULT_ROOT 为该次运行根。备用ResNet与Jittor/MATLAB未在目标环境验收，不建议混入统一实验。
