@@ -381,6 +381,8 @@ def options():
 # 清单。通过唯一Run ID及独立目录保证各次实验不互相覆盖。
 def main():
     a=options()
+    if a.dataset.casefold() in ("synapse","acdc"):
+        raise ValueError("PraNet V1 supports binary polyp segmentation only, not Synapse/ACDC")
     if not re.fullmatch(r"[A-Za-z0-9_-]+",a.dataset):
         raise ValueError("Invalid dataset directory name")
     if a.img_size<64 or a.img_size%32 or min(a.batch_size,a.epochs,a.top_n)<1 or a.lr<=0 or a.workers<0:
@@ -433,7 +435,7 @@ def main():
             logging.basicConfig(filename=folder/"test.log",level=logging.INFO,format="%(asctime)s %(message)s")
         logging.info("checkpoint=%s epoch=%s config=%s",a.checkpoint,ck["epoch"],config)
         ds=Polyp(root,a.mode,size)
-        rows,stats=evaluate(model,ds,device,folder=folder,save_prob=a.save_probability)
+        rows,stats=evaluate_readonly(model,ds,device,folder=folder,save_prob=a.save_probability)
         write_rows(folder/"metrics.csv",rows)
         json_write(folder/"summary.json",stats)
         json_write(folder/"config.json",config)
