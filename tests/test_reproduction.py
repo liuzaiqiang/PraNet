@@ -9,9 +9,22 @@ import torch
 
 from lib.PraNet_Res2Net import PraNet
 from run_polyp import Polyp, preflight, structure_loss, check_heads, metrics, export
+from lib.project_paths import PROJECT_ROOT, SHARED_ROOT, DEFAULT_POLYP_ROOT, DEFAULT_RES2NET
+from lib.experiment_paths import experiment_path
 
 
 class TestPraNet(unittest.TestCase):
+    def test_shared_paths_and_hyperparameter_hierarchy(self):
+        self.assertEqual(SHARED_ROOT, PROJECT_ROOT.joinpath('..','..','..','..').resolve())
+        self.assertEqual(DEFAULT_POLYP_ROOT, SHARED_ROOT/'data'/'polyp'/'target')
+        self.assertEqual(DEFAULT_RES2NET.parent, SHARED_ROOT/'pretrained_pth'/'res2net')
+        with tempfile.TemporaryDirectory() as td:
+            path=experiment_path(td,'Polyp','ColonDB','res2net50',352,16,20,1e-4,2222,'20261204000000_abcdef12')
+            self.assertEqual(path.relative_to(td).parts,('Polyp','dataset_ColonDB','encoder_res2net50','img_352','batch_16','epochs_20','lr_0.0001','seed_2222','20261204000000_abcdef12'))
+            self.assertFalse(path.exists())
+        with self.assertRaises(ValueError):
+            experiment_path(SHARED_ROOT/'data','Polyp','ColonDB','res2net50',352,16,20,1e-4,2222,'example')
+
     def test_four_heads_and_update(self):
         torch.manual_seed(7)
         model=PraNet(pretrained=False)
