@@ -52,3 +52,6 @@
 
 ## 秒级时间戳日志命名验证
 本地实际执行与远程 open_task_log 函数内容一致的测试（字符长度403、FNV-1a 89be8bf3），三个不同秒的相同种子日志正常创建，同秒第四次仅追加后缀 _1，原文件内容均未覆盖。PASS。完整队列集成及 GPU 实验未运行。
+
+## 启动参数与权重溯源补充测试
+本地实际复制 runtime_metadata、log_config 两个远程函数（字符数2580，FNV-1a f623dead 一致）执行 CPU 测试：Git 已跟踪变更状态、依赖版本、环境变量白名单、Python/NumPy/Torch RNG 未变化、Adam 配置 JSON 序列化及模拟 checkpoint 保存/重载、完整 manifest 保留而日志只打印数量，全部通过。未执行完整 PraNet 训练/测试、真实 Conda/GPU、最新 Shell 集成套件；不宣称真实服务器验收。
