@@ -24,3 +24,10 @@
 
 ## 后台启动器更新
 七个 .sh 启动器现已统一为 nohup 后台运行；新增真实 Python PID、监护 PID 和退出码记录。GPU/真实数据运行状态仍为 NOT RUN/BLOCKED，启动成功不能代替科研验收。
+
+## 本次补充实测（与原模型运行验收区分）
+- PASS：从远端取得 lib/project_paths.py、lib/experiment_paths.py，按内容复制到本地临时目录；git hash-object 与远端 blob 完全一致（e1079997a99aae3c43dbf88b230b6f386f1cf38b / b51eb22e09277e8da27945f4dde0822ecc9eb8b0）。实际运行断言：上四级、默认路径、显式/环境变量覆盖优先级、缺失权重拒绝、三种实验输出层级、禁止共享输入目录作为输出根。
+- PASS：安装器原始内容 git blob 032d4c90783b89043a7a6eab3fede8b632d5ef51 与本地相同，bash -n 通过。未执行 Conda 或 pip 安装。
+- PASS：两个通用启动器去除注释后的命令内容在临时目录用模拟解释器运行，正常退出0、异常退出7分别检查日志、Run ID、PID文件及真实退出码文件；四组通过。此为启动器模拟，不是真实Python/PraNet前后向。实际完整仓库未克隆，本地 DNS 无法解析 github.com，真实服务器 Conda、GPU、权重及数据不可访问。
+- NOT RUN：完整仓库 compileall、真实安装、合成模型训练及真实数据 smoke、显存与测试验收。新增 install_pranet.sh 会在服务器执行这些合成检查；不能将新增测试代码或上述模拟测试视为正式训练通过。
+- 注释仍未达到全工程每个物理行至少200汉字。
