@@ -178,6 +178,23 @@ nohup env PRANET_RUN_ID="${RUN_ID}" PRANET_LAUNCH_LOG="${LOG_FILE}" bash -c '
 # 回，不阻塞到训练完成。
 SUPERVISOR_PID=$!
 printf "%s\n" "${SUPERVISOR_PID}" > "${SUPERVISOR_FILE}"
+# 队列内部专用：外层队列本身已在后台，此处等待真实监护子进程完成，不能只等待启动器返回。
+# 单次 bash 启动默认不进入该分支，原有 nohup、PID、日志和快速返回行为保持不变。
+# 等待返回值与监护进程写入的退出码必须一致；缺少退出文件时视为失败，禁止队列误启动下一 seed。
+if [[ "${PRANET_QUEUE_WAIT:-0}" == "1" ]]; then
+  echo "[INFO] RUN_ID=${RUN_ID}"
+  echo "[INFO] LOG_FILE=${LOG_FILE}"
+  echo "[INFO] PID_FILE=${PID_FILE}"
+  echo "[INFO] SUPERVISOR_PID=${SUPERVISOR_PID}"
+  echo "[INFO] EXIT_CODE_FILE=${STATUS_FILE}"
+  rc=0
+  wait "${SUPERVISOR_PID}" || rc=$?
+  if [[ ! -s "${STATUS_FILE}" ]] || [[ "$(cat "${STATUS_FILE}")" != "${rc}" ]]; then
+    echo "[ERROR] Supervisor exit status missing or inconsistent" >&2
+    exit 3
+  fi
+  exit "${rc}"
+fi
 # 等待短暂的 PID 握手，而不是等待训练完成；启动成功不代表训练或测试已经通过。
 for ((i=0; i<100; i++)); do
   [[ -s "${PID_FILE}" || -s "${STATUS_FILE}" ]] && break
