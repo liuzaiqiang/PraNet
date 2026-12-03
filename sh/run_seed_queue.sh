@@ -28,7 +28,7 @@ export CONTINUE_ON_ERROR="${CONTINUE_ON_ERROR:-0}"
 # 日志记录实验目的；不会传入网络或改变损失。CUDA_DEVICE、IMG_SIZE、BATCH_SIZE、MAX_EPOCHS、
 # BASE_LR、NUM_WORKERS、DATA_ROOT、PRETRAINED_WEIGHT、OUTPUT_ROOT 等变量原样继承。
 export RUN_PURPOSE="${RUN_PURPOSE:-未填写}"
-# 启动前验证所有参数，避免半途才发现 seed 非法、重复或数据集类型错误。
+# 启动前验证所有参数，避免半途才发现 seed 非法或数据集类型错误；允许重复 seed，按输入顺序独立运行。
 "${QUEUE_PYTHON}" utils/seed_queue.py --check "$@"
 # 每次队列单独保存日志、队列 PID、退出码、逐任务结果，绝不扫描或覆盖旧实验。
 mkdir -p "${PROJECT_DIR}/logs"
