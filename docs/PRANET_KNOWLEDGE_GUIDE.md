@@ -135,3 +135,17 @@ MAC 是一次乘加运算的计数，FLOPs 是浮点操作数；在某些约定�
 对于将来研究小目标或边界分割的工作，可以借鉴 PraNet 的粗到细思路和困难区域加权方式，但必须引用已有思想，明确新模型与原方案的实质区别，不能把直接迁移的原机制包装为首次提出。可从定量指标、逐样本 FP/FN、边界距离、模块消融及运行成本等角度评估改造价值。方法名称不证明有效性，组合模块也不必然协同。应预先确定独立验证、测试及报告规则，通过多次独立实验检验稳定性，再形成研究结论。
 
 当前分支仍有未完成事项，包括全项目逐行超长注释、真实服务器环境验证、精确续训入口、外部泛化实验、跨模型对比绘图与标准化效率测量。详细运行命令见 HOW_TO_RUN.md，论文与源码差异见 PAPER_CODE_AUDIT.md，运行状态见 SMOKE_TEST_REPORT.md。请不要在关键验收未通过前把工程标记为具备正式科研训练条件。
+
+## 十四、2026-12-04 公共路径、环境与实验复用补充
+
+本分支原作者代码与统一入口分别保留。默认共享输入均基于仓库根目录（不是 sh/，不是调用者的任意 cwd）向上四级：统一内部划分 data/polyp/target；作者历史 TrainDataset、TestDataset 位于 data/polyp 下；ImageNet Res2Net 预训练位于 pretrained_pth/res2net，作者完整 PraNet 裸权重位于 pretrained_pth/pranet。新增 lib/project_paths.py 管理这些路径；其他 Res2Net 深度、备用 ResNet 变体和 Jittor 遗留入口也改为本地公共文件，不再自动下载权重。MATLAB 评价入口读取 AUTHOR_TEST_ROOT 和 AUTHOR_RESULT_ROOT，原始预测文件不再被 resize 后覆盖。旧 TIFF 转换工具要求显式指定源目录，且禁止写入共享 data；用 python -m utils.format_conversion 调用，不作为训练入口。
+
+完整统一训练 checkpoint 必须按实际训练实验显式指定 CKPT（不能自动猜选最佳权重）；旧 MyTest.py 默认读取作者 PraNet-19.pth 裸 state_dict，适用于历史外测数据布局，与新统一 checkpoint 格式不同。新训练输出默认保存在本项目 model_pth，不写入共享 data 或 pretrained_pth。lib/experiment_paths.py 管理 Polyp、SMOKE_TEST、AuthorPolyp 三种目录，实际参数顺序 dataset/encoder/img/batch/epochs/lr/seed/RunID，旧作者 MyTrain.py 也改用这一层级。旧 MyTest.py 与 Jittor 测试结果新增独立运行目录，避免覆盖既有图片。
+
+官方 README：Python 3.6、PyTorch 1.1；RTX 3090 Ti 为 Ampere sm_86，故新增 sh/install_pranet.sh，选择兼容性候选 Python 3.9、PyTorch 1.11.0+cu113、torchvision 0.12.0+cu113、NumPy 1.24.4、SciPy 1.10.1、Pillow 9.5.0、SimpleITK 2.3.1、MedPy 0.5.2、THOP 0.1.1.post2209072238。参考 EMCAD 安装脚本的阶段日志、后台执行、PID 与依赖清单；不覆盖已有 pranet 环境，不安装进 base，不改变 EMCAD。默认启动器自动激活 pranet；可通过 CONDA_BASE、CONDA_ENV_PREFIX 或 PYTHON_BIN 覆盖。官方历史版本链接：https://pytorch.org/get-started/previous-versions/ ，NVIDIA GPU 计算能力：https://developer.nvidia.com/cuda-gpus 。此组合仍须在真实服务器安装和执行 CUDA 测试；不代表已经安装成功。
+
+所有七个原有启动器和新增安装器默认后台运行。环境安装日志在 sh/logs/install_pranet_唯一ID/，训练日志仍在项目根 logs/，测试日志跟随对应 checkpoint。安装结束需查看 exit_code、install.log 和 GPU 合成检查；完整训练仍须通过真实 smoke。禁止将安装完成、脚本启动或合成测试通过等同于科研实验验收。
+
+Synapse 补充协议：原作者使用18训练病例和12评估病例时不擅自再拆；原作者明确独立验证时保持其划分。若12个病例参与最佳权重选择，则不能称为独立无偏测试。PraNet V1 原生为单前景息肉分割，不适配 Synapse、ACDC，此条不改变当前 Polyp 独立验证机制。
+
+注释更新：七个原有 shell 参数增加详细中文说明，核心 PraNet/Res2Net 文件新增逐语句说明（部分复用必要的结构背景）；统一训练、历史训练/测试、数据加载和工具函数补充关键语句注释。全项目每个物理代码行至少200汉字尚未全部达到，尤其历史 Jittor、MATLAB、备用ResNet及工程入口部分。不能宣称已完成该验收项。
