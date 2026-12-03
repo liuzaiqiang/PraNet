@@ -20,7 +20,7 @@ https://link.springer.com/chapter/10.1007/978-3-030-59725-2_26
 | Epoch | 20 | range(1,opt.epoch) 实际19 | 20 | 修正差一错误 |
 | 梯度裁剪 | 公开稿未指定 | utils/utils.py clip_gradient 默认0.5 | 同一逐元素裁剪 | 保留 |
 | LR衰减 | 未明确 | adjust_lr 乘当前lr；默认50轮 | 新入口固定LR（默认20轮等效） | 原入口修正，长周期新入口非原策略 |
-| 验证 | §3.1 提到独立验证 | 公开训练入口无验证 | 独立val选择TopN | 协议适配 |
+| 验证 | §3.1 提到独立验证 | 公开训练入口无验证 | 独立val选择单个best.pth | 协议适配 |
 | 后处理 | 最终 sigmoid | MyTest.py sigmoid、逐图minmax | 同样处理、阈值0.5 | 与EMCAD参考对应 |
 | 数据集 | 五个息肉基准 | MyTrain.py TrainDataset、MyTest.py TestDataset | EMCAD 内部划分 | 非原作者泛化协议，不能冒充原论文复现 |
 | 复杂度 | 论文报告效率 | utils/utils.py CalParams | 可选原方法 | 未测量 |
