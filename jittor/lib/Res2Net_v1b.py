@@ -1,4 +1,14 @@
 import math
+from pathlib import Path
+import os
+
+def local_backbone_weight(name, override=None):
+    project = Path(__file__).resolve().parents[2]
+    default = project.joinpath('..','..','..','..','pretrained_pth','res2net',name).resolve()
+    path = Path(override or os.environ.get('PRETRAINED_WEIGHT') or default)
+    if not path.is_file():
+        raise FileNotFoundError(path)
+    return str(path)
 
 import jittor as jt
 from jittor import init
@@ -130,31 +140,31 @@ class Res2Net(nn.Module):
         return x
 
 
-def res2net50_v1b(pretrained=False, **kwargs):
+def res2net50_v1b(pretrained=False, pretrained_path=None, **kwargs):
     model = Res2Net(Bottle2neck, [3, 4, 6, 3], baseWidth=26, scale=4, **kwargs)
     if pretrained:
-        model.load(jt.load(model_urls['res2net50_v1b_26w_4s']))
+        model.load(jt.load(local_backbone_weight('res2net50_v1b_26w_4s-3cf99910.pth', pretrained_path))
     return model
 
 
-def res2net101_v1b(pretrained=False, **kwargs):
+def res2net101_v1b(pretrained=False, pretrained_path=None, **kwargs):
     model = Res2Net(Bottle2neck, [3, 4, 23, 3], baseWidth=26, scale=4, **kwargs)
     if pretrained:
-        model.load(jt.load(model_urls['res2net101_v1b_26w_4s']))
+        model.load(jt.load(local_backbone_weight('res2net101_v1b_26w_4s-0812c246.pth', pretrained_path))
     return model
 
 
-def res2net50_26w_4s(pretrained=False, **kwargs):
+def res2net50_26w_4s(pretrained=False, pretrained_path=None, **kwargs):
     model = Res2Net(Bottle2neck, [3, 4, 6, 3], baseWidth=26, scale=4, **kwargs)
     if pretrained:
-        model.load(jt.load(model_urls['res2net50_v1b_26w_4s']))
+        model.load(jt.load(local_backbone_weight('res2net50_v1b_26w_4s-3cf99910.pth', pretrained_path))
     return model
 
 
-def res2net101_v1b_26w_4s(pretrained=False, **kwargs):
+def res2net101_v1b_26w_4s(pretrained=False, pretrained_path=None, **kwargs):
     model = Res2Net(Bottle2neck, [3, 4, 23, 3], baseWidth=26, scale=4, **kwargs)
     if pretrained:
-        model.load(jt.load((model_urls['res2net101_v1b_26w_4s'])))
+        model.load(jt.load(local_backbone_weight('res2net101_v1b_26w_4s-0812c246.pth', pretrained_path)))
     return model
 
 if __name__ == '__main__':
