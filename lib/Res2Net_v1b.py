@@ -19,6 +19,7 @@ import os
 # 及依赖版本，而非随意复制另一个环境的模块。 该文件是作者随PraNet发布的Res2Net分类骨干实现，实际息肉网络仅调用stem及四个残差stage而不执行分类头。源码还保留不同
 # 深度的构造函数；这些变体不是默认论文配置。不要依据名称相近而混用权重，复现时应核对结构、预训练来源及参数匹配。
 from lib.project_paths import DEFAULT_PRETRAINED_DIR, DEFAULT_RES2NET, require_weight
+from lib.load_logging import load_strict_weights, load_event
 # 引入当前文件所需的依赖接口：import torch。骨干计算需要PyTorch模块、数学计算和本地路径解析；导入仅建立命名空间，不应自动开始训练或下载权重。若出现ImportEr
 # ror，应先确认Python解释器及依赖版本，而非随意复制另一个环境的模块。 该文件是作者随PraNet发布的Res2Net分类骨干实现，实际息肉网络仅调用stem及四个残差sta
 # ge而不执行分类头。源码还保留不同深度的构造函数；这些变体不是默认论文配置。不要依据名称相近而混用权重，复现时应核对结构、预训练来源及参数匹配。
@@ -610,7 +611,7 @@ def res2net50_v1b(pretrained=False, pretrained_path=None, **kwargs):
         # 失文件立即报错。读取后使用严格匹配，既避免错误变体权重进入训练，也避免自动下载和重复存储。文件来源和完整性仍需实际核对。 这些工厂函数决定骨干深度、分组宽度、初始化与预训练权重对应
         # 关系。默认PraNet使用50层、26w、4s的版本。只有训练初始化明确要求时读取ImageNet权重；测试完整分割checkpoint时应关闭骨干预训练。公共路径默认上四级pre
         # trained_pth，文件缺失或形状错误必须显式失败。
-        model.load_state_dict(torch.load(str(require_weight(pretrained_path, "PRETRAINED_WEIGHT", DEFAULT_RES2NET)), map_location="cpu"), strict=True)
+        load_strict_weights(model, require_weight(pretrained_path, "PRETRAINED_WEIGHT", DEFAULT_RES2NET), "encoder_pretrained")
     # 返回当前计算或构造的对象：return model。在前向方法中，它携带前序运算的数据依赖，外部训练损失可据此回传梯度；工厂函数返回完整骨干实例，以供PraNet注册为编码器。应根
     # 据具体调用方理解其语义，而非一概将返回值当成分割概率。 这些工厂函数决定骨干深度、分组宽度、初始化与预训练权重对应关系。默认PraNet使用50层、26w、4s的版本。只有训练初始
     # 化明确要求时读取ImageNet权重；测试完整分割checkpoint时应关闭骨干预训练。公共路径默认上四级pretrained_pth，文件缺失或形状错误必须显式失败。
@@ -645,7 +646,7 @@ def res2net101_v1b(pretrained=False, pretrained_path=None, **kwargs):
         # 读取后使用严格匹配，既避免错误变体权重进入训练，也避免自动下载和重复存储。文件来源和完整性仍需实际核对。 这些工厂函数决定骨干深度、分组宽度、初始化与预训练权重对应关系。默认Pra
         # Net使用50层、26w、4s的版本。只有训练初始化明确要求时读取ImageNet权重；测试完整分割checkpoint时应关闭骨干预训练。公共路径默认上四级pretrained_
         # pth，文件缺失或形状错误必须显式失败。
-        model.load_state_dict(torch.load(str(require_weight(pretrained_path, "PRETRAINED_WEIGHT", default)), map_location="cpu"), strict=True)
+        load_strict_weights(model, require_weight(pretrained_path, "PRETRAINED_WEIGHT", default), "encoder_pretrained")
     # 返回当前计算或构造的对象：return model。在前向方法中，它携带前序运算的数据依赖，外部训练损失可据此回传梯度；工厂函数返回完整骨干实例，以供PraNet注册为编码器。应根
     # 据具体调用方理解其语义，而非一概将返回值当成分割概率。 这些工厂函数决定骨干深度、分组宽度、初始化与预训练权重对应关系。默认PraNet使用50层、26w、4s的版本。只有训练初始
     # 化明确要求时读取ImageNet权重；测试完整分割checkpoint时应关闭骨干预训练。公共路径默认上四级pretrained_pth，文件缺失或形状错误必须显式失败。
@@ -680,11 +681,12 @@ def res2net50_v1b_26w_4s(pretrained=False, pretrained_path=None, **kwargs):
         # 安全处理任意不可信文件。读取成功不代表参数形状已经匹配，下一句仍需严格加载。 这些工厂函数决定骨干深度、分组宽度、初始化与预训练权重对应关系。默认PraNet使用50层、26w、4
         # s的版本。只有训练初始化明确要求时读取ImageNet权重；测试完整分割checkpoint时应关闭骨干预训练。公共路径默认上四级pretrained_pth，文件缺失或形状错误必
         # 须显式失败。
-        model_state = torch.load(str(path), map_location="cpu")
+        with load_event("encoder_pretrained", path, detail="strict=True"):
+            model_state = torch.load(str(path), map_location="cpu")
         # 将完整Res2Net分类骨干参数及BN缓冲区加载到当前实例，要求参数键和对应形状匹配；遇到不匹配应明确失败并检查模型变体及权重来源。此处不删除未知参数、不采用任意strict=Fa
         # lse，也不在加载失败时静默退化为随机初始化。 这些工厂函数决定骨干深度、分组宽度、初始化与预训练权重对应关系。默认PraNet使用50层、26w、4s的版本。只有训练初始化明确要
         # 求时读取ImageNet权重；测试完整分割checkpoint时应关闭骨干预训练。公共路径默认上四级pretrained_pth，文件缺失或形状错误必须显式失败。
-        model.load_state_dict(model_state, strict=True)
+            model.load_state_dict(model_state, strict=True)
     # 返回当前计算或构造的对象：return model。在前向方法中，它携带前序运算的数据依赖，外部训练损失可据此回传梯度；工厂函数返回完整骨干实例，以供PraNet注册为编码器。应根
     # 据具体调用方理解其语义，而非一概将返回值当成分割概率。 这些工厂函数决定骨干深度、分组宽度、初始化与预训练权重对应关系。默认PraNet使用50层、26w、4s的版本。只有训练初始
     # 化明确要求时读取ImageNet权重；测试完整分割checkpoint时应关闭骨干预训练。公共路径默认上四级pretrained_pth，文件缺失或形状错误必须显式失败。
@@ -719,7 +721,7 @@ def res2net101_v1b_26w_4s(pretrained=False, pretrained_path=None, **kwargs):
         # 读取后使用严格匹配，既避免错误变体权重进入训练，也避免自动下载和重复存储。文件来源和完整性仍需实际核对。 这些工厂函数决定骨干深度、分组宽度、初始化与预训练权重对应关系。默认Pra
         # Net使用50层、26w、4s的版本。只有训练初始化明确要求时读取ImageNet权重；测试完整分割checkpoint时应关闭骨干预训练。公共路径默认上四级pretrained_
         # pth，文件缺失或形状错误必须显式失败。
-        model.load_state_dict(torch.load(str(require_weight(pretrained_path, "PRETRAINED_WEIGHT", default)), map_location="cpu"), strict=True)
+        load_strict_weights(model, require_weight(pretrained_path, "PRETRAINED_WEIGHT", default), "encoder_pretrained")
     # 返回当前计算或构造的对象：return model。在前向方法中，它携带前序运算的数据依赖，外部训练损失可据此回传梯度；工厂函数返回完整骨干实例，以供PraNet注册为编码器。应根
     # 据具体调用方理解其语义，而非一概将返回值当成分割概率。 这些工厂函数决定骨干深度、分组宽度、初始化与预训练权重对应关系。默认PraNet使用50层、26w、4s的版本。只有训练初始
     # 化明确要求时读取ImageNet权重；测试完整分割checkpoint时应关闭骨干预训练。公共路径默认上四级pretrained_pth，文件缺失或形状错误必须显式失败。
@@ -755,7 +757,7 @@ def res2net152_v1b_26w_4s(pretrained=False, pretrained_path=None, **kwargs):
         # 读取后使用严格匹配，既避免错误变体权重进入训练，也避免自动下载和重复存储。文件来源和完整性仍需实际核对。 这些工厂函数决定骨干深度、分组宽度、初始化与预训练权重对应关系。默认Pra
         # Net使用50层、26w、4s的版本。只有训练初始化明确要求时读取ImageNet权重；测试完整分割checkpoint时应关闭骨干预训练。公共路径默认上四级pretrained_
         # pth，文件缺失或形状错误必须显式失败。
-        model.load_state_dict(torch.load(str(require_weight(pretrained_path, "PRETRAINED_WEIGHT", default)), map_location="cpu"), strict=True)
+        load_strict_weights(model, require_weight(pretrained_path, "PRETRAINED_WEIGHT", default), "encoder_pretrained")
     # 返回当前计算或构造的对象：return model。在前向方法中，它携带前序运算的数据依赖，外部训练损失可据此回传梯度；工厂函数返回完整骨干实例，以供PraNet注册为编码器。应根
     # 据具体调用方理解其语义，而非一概将返回值当成分割概率。 这些工厂函数决定骨干深度、分组宽度、初始化与预训练权重对应关系。默认PraNet使用50层、26w、4s的版本。只有训练初始
     # 化明确要求时读取ImageNet权重；测试完整分割checkpoint时应关闭骨干预训练。公共路径默认上四级pretrained_pth，文件缺失或形状错误必须显式失败。
