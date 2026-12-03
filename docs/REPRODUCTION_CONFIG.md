@@ -29,3 +29,5 @@ PraNet V1 为二维二分类息肉分割模型，不扩展 Synapse、ACDC 或其
 允许队列重复 seed，保留输入顺序与每次运行；task_index 区分每个任务，独立 Run ID 区分权重，测试与对应训练 checkpoint 绑定。
 
 每个队列任务启动时读取服务器本地秒级时间戳，日志按 stage_seed_SEED_YYYYMMDD_HHMMSS.log 命名；同秒实际冲突才追加后缀。task_index 仅用于内部关联，模型权重路径不变。
+
+训练配置溯源：config.json 与 checkpoint.config 持久化实际启动参数、运行环境、Git tracked 状态、数据/预训练指纹、实际 Adam 和 DataLoader 配置；启动及预检完成后打印简明配置。验证/测试另存 evaluation_config.json（含 checkpoint SHA256），原训练 config.json 格式保留。详见 HOW_TO_RUN.md。
