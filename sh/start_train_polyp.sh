@@ -8,26 +8,24 @@ set -euo pipefail
 # 型训练而把整个数据集复制进仓库。
 PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "${PROJECT_DIR}"
-# 默认使用新安装的 pranet 环境；显式指定 PYTHON_BIN 可绕过自动激活。
+# 默认使用指定服务器的 Conda base 与 pranet 环境；启动前必定激活，失败立即退出。
 # 该参数表示 Conda 自身安装根目录，例如 miniconda3 所在位置，而非某个虚拟环境的目录。脚本优先读取用户显式设置的 CONDA_BASE，否则通过 conda i
 # nfo --base 自动识别已经存在的 Conda 安装。后续 source 其 etc/profile.d/conda.sh，目的在于向非交互 Shell 注册 conda
 #  activate 所依赖的函数。只改变本次脚本进程环境，不安装新的 Conda，不编辑服务器全局配置，也不修改 EMCAD 环境。如果命令找不到或文件不存在，启动器会在正式训
 # 练前停止并说明原因，避免悄悄使用系统 Python 导致依赖或 CUDA 版本混乱。
-CONDA_BASE="${CONDA_BASE:-}"
-# 该参数用于指定实际训练或测试的 Conda 环境，可以填写完整路径，也可以留空让脚本默认激活名为 pranet 的独立环境。它与 CONDA_BASE 不同，后者用于加载 Co
-# nda 初始化脚本，前者决定使用哪一套 Python、PyTorch、torchvision 及科学计算依赖。服务器同时部署多个医学图像分割工程时，不应默认借用另一个模型的环境
-# ，尤其是原论文年代相差较大时。环境安装脚本会创建 pranet，若用户显式选择其他环境，应先验证模型前后向、CUDA 和依赖导入；不要把成功切换环境误解为模型已达到正式训练验收
-# 标准。
-CONDA_ENV_PREFIX="${CONDA_ENV_PREFIX:-pranet}"
-if [[ -z "${PYTHON_BIN:-}" || -n "${CONDA_BASE}" ]]; then
-  if [[ -z "${CONDA_BASE}" ]]; then
-    command -v conda >/dev/null || { echo "Conda not found; activate base or set CONDA_BASE" >&2; exit 2; }
-    CONDA_BASE="$(conda info --base)"
-  fi
-  [[ -f "${CONDA_BASE}/etc/profile.d/conda.sh" ]] || { echo "Invalid Conda configuration" >&2; exit 2; }
-  source "${CONDA_BASE}/etc/profile.d/conda.sh"
-  conda activate "${CONDA_ENV_PREFIX}"
+CONDA_BASE="${CONDA_BASE-/home/mlf/anaconda3}"
+# 服务器环境路径可填写完整绝对路径，或填写 Conda 环境名；默认是本模型 pranet，不沿用 transunet。
+# Bash 的 ${VAR-default} 仅在变量未设置时使用默认值；显式传 CONDA_BASE= 可要求自动发现当前 base。
+# 如果服务器路径不一样，直接修改以下两行默认值，或在命令前传入环境变量，无须更改任何 Python 代码。
+CONDA_ENV_PREFIX="${CONDA_ENV_PREFIX-${CONDA_BASE:+${CONDA_BASE}/envs/pranet}}"
+if [[ -z "${CONDA_BASE}" ]]; then
+  command -v conda >/dev/null || { echo "Conda not found; activate base or set CONDA_BASE" >&2; exit 2; }
+  CONDA_BASE="$(conda info --base)"
 fi
+CONDA_ENV_PREFIX="${CONDA_ENV_PREFIX:-${CONDA_BASE}/envs/pranet}"
+[[ -f "${CONDA_BASE}/etc/profile.d/conda.sh" ]] || { echo "Invalid CONDA_BASE: ${CONDA_BASE}" >&2; exit 2; }
+source "${CONDA_BASE}/etc/profile.d/conda.sh"
+conda activate "${CONDA_ENV_PREFIX}"
 # 当前环境的 Python 解释器；可以传入独立虚拟环境的绝对路径，避免混用解释器。
 # 该参数是最终运行 run_polyp.py 的 Python 解释器命令，默认 python，正常情况下它由前面已激活的 Conda 环境提供。也可以明确传入某个虚拟环境下的 
 # Python 绝对路径进行可控调试。使用 command -v 验证命令是否存在，可以提前排除拼写错误或环境未激活的问题，但这只能证明可执行文件存在，不能证明 PyTorch、
@@ -35,6 +33,7 @@ fi
 # 志及依赖清单应记录所使用的实际路径。
 PYTHON_BIN="${PYTHON_BIN:-python}"
 command -v "${PYTHON_BIN}" >/dev/null
+printf '[ENV] CONDA_BASE=%s CONDA_ENV_PREFIX=%s ACTIVE=%s PYTHON=%s\n' "${CONDA_BASE}" "${CONDA_ENV_PREFIX}" "${CONDA_PREFIX:-}" "$(command -v "${PYTHON_BIN}")"
 # 选择物理 GPU；CUDA_VISIBLE_DEVICES 只暴露选定设备，PyTorch 内部 cuda:0 是可见设备的逻辑编号。
 # CUDA_VISIBLE_DEVICES决定PyTorch进程能看到哪些物理GPU，默认取CUDA_DEVICE=0。指定1时物理第二张卡通常在程序内部映射为cuda:0
 # ，不能混用物理与逻辑编号。它不会改变显卡功率，也不代表启用了多卡训练。
@@ -108,7 +107,17 @@ SEED="${SEED:-2222}"
 # 当前实验新建目录中维护候选文件，不清理其他实验或历史模型结果；另有 latest 保存当前训练状态。正式测试入口要求使用 topn.json 的第一名，不允许把多个候选依次放到
 # 测试集上再选择最有利结果。较大的 N 会增加磁盘占用，尤其当前完整 checkpoint 还包含 Adam 优化器状态。TOP_N 不等价于多模型集成，也不会在推理时自动平均多
 # 个预测。
+# 动态 TopN 开关：1 表示按验证 Dice 维护动态前 N，入榜后默认完整测试；0 表示只维护验证最优 best.pth。
+# 关闭时不执行训练期间的在线测试，保留独立正式测试入口。此开关不会改变网络、损失或优化器更新。
+TOP_N_ENABLED="${TOP_N_ENABLED:-1}"
 TOP_N="${TOP_N:-3}"
+# 入榜门槛，单位是百分数而不是0~1小数。默认0.0，即不设实际门槛；例如85.0表示验证Dice至少85%。
+# 满榜后还必须严格超过当前榜尾分数，不能以测试集 Dice 决定入榜；同分不替换较早epoch。
+TOP_N_DICE_THRESHOLD="${TOP_N_DICE_THRESHOLD:-0.0}"
+# 1：每个新入榜候选对整个独立测试集执行只读推理并保存指标文件名；0：关闭在线测试，保留完全独立的最终测试。
+# 运行轨迹使用测试集时应在论文如实披露；不能依据测试结果调参或选模型，否则构成测试集信息泄漏风险。
+TOP_N_TEST_ENABLED="${TOP_N_TEST_ENABLED:-1}"
+[[ "${TOP_N_ENABLED}" =~ ^[01]$ && "${TOP_N_TEST_ENABLED}" =~ ^[01]$ && "${TOP_N}" =~ ^[1-9][0-9]*$ && "${TOP_N_DICE_THRESHOLD}" =~ ^[0-9]+([.][0-9]+)?$ ]] || { echo "Invalid TopN parameters" >&2; exit 2; }
 # 训练权重目录包含数据集、编码器、图像尺寸、batch、epoch、学习率、seed 及唯一时间戳。
 # 这是本项目新训练产物的输出根目录，默认项目根下 model_pth，与数据集和预训练权重共享目录的职责不同。程序根据数据集、编码器、输入尺寸、批大小、训练轮数、学习率、随机种子
 # 及唯一 Run ID 逐层创建新的实验目录，使不同配置和重复运行的权重不会覆盖。冒烟测试位于 SMOKE_TEST 子树，正式训练位于 Polyp 子树。训练日志仍集中在项目根
@@ -162,6 +171,8 @@ SUPERVISOR_FILE="${LOG_FILE%.log}.supervisor.pid"
 # 以 noclobber 创建新日志，绝不覆盖旧任务日志；配置与随后 stdout/stderr 写入同一文件。
 (set -o noclobber; : > "${LOG_FILE}")
 printf "[INFO] RUN_ID=%s\n" "${RUN_ID}" >> "${LOG_FILE}"
+printf '[ENV] CONDA_BASE=%s CONDA_ENV_PREFIX=%s ACTIVE=%s PYTHON=%s\n' "${CONDA_BASE}" "${CONDA_ENV_PREFIX}" "${CONDA_PREFIX:-}" "$(command -v "${PYTHON_BIN}")" >> "${LOG_FILE}"
+printf '[TOPN] enabled=%s n=%s val_dice_threshold_percent=%s online_test=%s\n' "${TOP_N_ENABLED}" "${TOP_N}" "${TOP_N_DICE_THRESHOLD}" "${TOP_N_TEST_ENABLED}" | tee -a "${LOG_FILE}"
 printf 'mode=%s dataset=%s data=%s weight=%s device=%s img=%s batch=%s epochs=%s lr=%s seed=%s workers=%s top_n=%s output=%s\n' "${MODE}" "${DATASET_NAME}" "${DATA_ROOT}" "${PRETRAINED_WEIGHT}" "${DEVICE}" "${IMG_SIZE}" "${BATCH_SIZE}" "${MAX_EPOCHS}" "${BASE_LR}" "${SEED}" "${NUM_WORKERS}" "${TOP_N}" "${OUTPUT_ROOT}" | tee -a "${LOG_FILE}"
 # nohup 监护进程负责等待真实 Python 进程并记录退出码；关闭 SSH 后仍能继续执行（前提是服务器未主动清理会话进程）。
 # Python PID 与监护 PID 分开记录，停止任务时应向 Python PID 发送 TERM；exit_code=0 才表示程序正常退出。
@@ -178,7 +189,7 @@ nohup env PRANET_RUN_ID="${RUN_ID}" PRANET_LAUNCH_LOG="${LOG_FILE}" bash -c '
   mv -f -- "${status_file}.tmp" "$status_file"
   printf "[INFO] Python exit_code=%s at %s\n" "$rc" "$(date "+%F %T")"
   exit "$rc"
-' pranet-worker "${PID_FILE}" "${STATUS_FILE}" "${PYTHON_BIN}" -u run_polyp.py "${MODE}" --dataset "${DATASET_NAME}" --data-root "${DATA_ROOT}" --pretrained "${PRETRAINED_WEIGHT}" --img-size "${IMG_SIZE}" --batch-size "${BATCH_SIZE}" --epochs "${MAX_EPOCHS}" --lr "${BASE_LR}" --workers "${NUM_WORKERS}" --seed "${SEED}" --top-n "${TOP_N}" --output-root "${OUTPUT_ROOT}" --device "${DEVICE}" "${EXTRA[@]}" \
+' pranet-worker "${PID_FILE}" "${STATUS_FILE}" "${PYTHON_BIN}" -u run_polyp.py "${MODE}" --dataset "${DATASET_NAME}" --data-root "${DATA_ROOT}" --pretrained "${PRETRAINED_WEIGHT}" --img-size "${IMG_SIZE}" --batch-size "${BATCH_SIZE}" --epochs "${MAX_EPOCHS}" --lr "${BASE_LR}" --workers "${NUM_WORKERS}" --seed "${SEED}" --top-n "${TOP_N}" --topn-enabled "${TOP_N_ENABLED}" --topn-threshold "${TOP_N_DICE_THRESHOLD}" --topn-test-enabled "${TOP_N_TEST_ENABLED}" --output-root "${OUTPUT_ROOT}" --device "${DEVICE}" "${EXTRA[@]}" \
   >> "${LOG_FILE}" 2>&1 < /dev/null &
 # $!读取最近一次后台启动的nohup监护进程PID。真实Python在监护Shell内另行启动并写入PID_FILE，因此不能将两个编号混用。启动器短暂等待PID握手后返
 # 回，不阻塞到训练完成。
