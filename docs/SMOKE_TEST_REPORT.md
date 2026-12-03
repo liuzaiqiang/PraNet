@@ -21,3 +21,6 @@
     python -m unittest discover -s tests -p test_reproduction.py -v
     DATASET_NAME=ColonDB bash sh/start_smoke_polyp.sh
 真实 smoke 使用正式 batch 和三尺度，验证一张真实 val，检查关键预测头梯度和参数变化、严格重载及输出保存。不能用成功的小 batch 证明正式 batch 不OOM。
+
+## 后台启动器更新
+七个 .sh 启动器现已统一为 nohup 后台运行；新增真实 Python PID、监护 PID 和退出码记录。GPU/真实数据运行状态仍为 NOT RUN/BLOCKED，启动成功不能代替科研验收。
