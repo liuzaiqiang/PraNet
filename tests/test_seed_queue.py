@@ -126,6 +126,10 @@ class SeedQueueIntegration(unittest.TestCase):
         self.assertEqual([t["task_index"] for t in tests],[1,2,3,4])
         self.assertEqual(len({t["checkpoint"] for t in trains}),4)
         self.assertEqual(len({t["launcher_log"] for t in summary["tasks"]}),8)
+        for task in summary["tasks"]:
+            self.assertRegex(task["started_at"],r"^\d{8}_\d{6}$")
+            expected=f'{task["stage"]}_seed_{task["seed"]}_{task["started_at"]}'
+            self.assertRegex(Path(task["launcher_log"]).name,rf"^{expected}(?:_\d+)?\.log$")
         for train,test in zip(trains,tests):
             self.assertEqual(Path(test["test_dir"]).parents[1],Path(train["checkpoint"]).parent)
             self.assertTrue(Path(train["launcher_log"]).is_file())
