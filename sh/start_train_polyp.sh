@@ -26,6 +26,8 @@ CONDA_ENV_PREFIX="${CONDA_ENV_PREFIX-${CONDA_BASE}/envs/pranet}"
 [[ -f "${CONDA_BASE}/etc/profile.d/conda.sh" ]] || { echo "Invalid CONDA_BASE: ${CONDA_BASE}" >&2; exit 2; }
 source "${CONDA_BASE}/etc/profile.d/conda.sh"
 conda activate "${CONDA_ENV_PREFIX}"
+# 将有效 Conda 路径传入 Python，写入 config 和 checkpoint；不改变激活方式。
+export CONDA_BASE CONDA_ENV_PREFIX
 # 当前环境的 Python 解释器；可以传入独立虚拟环境的绝对路径，避免混用解释器。
 # 该参数是最终运行 run_polyp.py 的 Python 解释器命令，默认 python，正常情况下它由前面已激活的 Conda 环境提供。也可以明确传入某个虚拟环境下的 
 # Python 绝对路径进行可控调试。使用 command -v 验证命令是否存在，可以提前排除拼写错误或环境未激活的问题，但这只能证明可执行文件存在，不能证明 PyTorch、
@@ -157,6 +159,7 @@ SUPERVISOR_FILE="${LOG_FILE%.log}.supervisor.pid"
 printf "[INFO] RUN_ID=%s\n" "${RUN_ID}" >> "${LOG_FILE}"
 printf '[ENV] CONDA_BASE=%s CONDA_ENV_PREFIX=%s ACTIVE=%s PYTHON=%s\n' "${CONDA_BASE}" "${CONDA_ENV_PREFIX}" "${CONDA_PREFIX:-}" "$(command -v "${PYTHON_BIN}")" >> "${LOG_FILE}"
 printf 'mode=%s dataset=%s data=%s weight=%s device=%s img=%s batch=%s epochs=%s lr=%s seed=%s workers=%s output=%s\n' "${MODE}" "${DATASET_NAME}" "${DATA_ROOT}" "${PRETRAINED_WEIGHT}" "${DEVICE}" "${IMG_SIZE}" "${BATCH_SIZE}" "${MAX_EPOCHS}" "${BASE_LR}" "${SEED}" "${NUM_WORKERS}" "${OUTPUT_ROOT}" | tee -a "${LOG_FILE}"
+printf '[STARTUP] time=%s CUDA_VISIBLE_DEVICES=%s PROFILE=%s RUN_PURPOSE=%s\n' "$(date '+%F %T %z')" "${CUDA_VISIBLE_DEVICES}" "${PROFILE}" "${RUN_PURPOSE:-}" | tee -a "${LOG_FILE}"
 # nohup 监护进程负责等待真实 Python 进程并记录退出码；关闭 SSH 后仍能继续执行（前提是服务器未主动清理会话进程）。
 # Python PID 与监护 PID 分开记录，停止任务时应向 Python PID 发送 TERM；exit_code=0 才表示程序正常退出。
 nohup env PRANET_RUN_ID="${RUN_ID}" PRANET_LAUNCH_LOG="${LOG_FILE}" bash -c '
