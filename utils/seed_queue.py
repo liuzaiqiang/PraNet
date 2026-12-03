@@ -9,6 +9,8 @@ import subprocess
 import time
 import traceback
 
+from queue_lock import acquire_queue_lock, resource_key
+
 PROJECT = Path(__file__).resolve().parents[1]
 STOP_SIGNAL = 0
 
@@ -46,6 +48,10 @@ def parse_options():
         parser.error("QUEUE_MODE=train|train_test; CONTINUE_ON_ERROR=0|1")
     if os.environ.get("MODE", "train") != "train":
         parser.error("seed queue is for formal training, not smoke")
+    try:
+        resource_key(os.environ)
+    except ValueError as exc:
+        parser.error(str(exc))
     return args, dataset, seeds, mode, policy == "1"
 
 def on_signal(signum, _frame):
@@ -78,7 +84,7 @@ def stop_group(process):
             break
     process.wait()
 
-def launch(stage, seed, dataset, queue_dir, checkpoint=None):
+def launch(stage, seed, dataset, queue_dir, lock_fd, checkpoint=None):
     """启动单次入口并等待真实监护子进程；不通过文件名猜测下一阶段权重。"""
     if STOP_SIGNAL:
         raise InterruptedError("Queue cancelled")
@@ -95,7 +101,8 @@ def launch(stage, seed, dataset, queue_dir, checkpoint=None):
     log(f"[START] {stage} seed={seed} launcher_log={launch_log}")
     with launch_log.open("x", encoding="utf-8") as stream:
         process = subprocess.Popen(["bash", str(launcher)], cwd=str(PROJECT), env=env,
-                                   stdout=stream, stderr=subprocess.STDOUT, start_new_session=True)
+                                   stdout=stream, stderr=subprocess.STDOUT, start_new_session=True,
+                                   pass_fds=(lock_fd,))
         try:
             while True:
                 if STOP_SIGNAL:
@@ -122,6 +129,11 @@ def launch(stage, seed, dataset, queue_dir, checkpoint=None):
         if match:
             fields[match[1]] = match[2]
     result.update({k.lower(): v for k, v in fields.items()})
+    # 已产生任务元数据但实际退出码缺失或不一致属于调度故障，禁止继续下一个 seed。
+    if fields and (set(fields) != {"RUN_ID", "LOG_FILE", "EXIT_CODE_FILE"} or
+                   not Path(fields["EXIT_CODE_FILE"]).is_file() or
+                   Path(fields["EXIT_CODE_FILE"]).read_text().strip() != str(status)):
+        raise RuntimeError("Unconfirmed supervisor exit; refusing to advance queue")
     if status:
         log(f"[FAIL] {stage} seed={seed} exit={status}")
         return result
@@ -163,16 +175,22 @@ def run(queue_dir, dataset, seeds, mode, continue_on_error):
     summary = {"dataset": dataset, "seeds": seeds, "mode": mode, "purpose": os.environ.get("RUN_PURPOSE", ""),
                "continue_on_error": continue_on_error, "tasks": [], "state": "running"}
     status = 1
+    lock_fd = None
     def publish():
         atomic_json(queue_dir / "queue_summary.json", summary)
     try:
         publish()
+        # 整条队列只获取一次锁，且传给启动器及其后台子进程；即使控制器被强杀，任务尚存时锁仍有效。
+        lock_fd, lock_key = acquire_queue_lock(os.environ)
+        summary["lock_resource"] = lock_key
+        publish()
+        log(f"[LOCK] acquired {lock_key}")
         log(f"[QUEUE] dataset={dataset} seeds={seeds} mode={mode} purpose={summary['purpose']}")
         failed = False
         completed = []
         # 第一阶段：每个 seed 独立训练、独立初始化；验证集选择 best.pth。
         for seed in seeds:
-            result = launch("train", seed, dataset, queue_dir)
+            result = launch("train", seed, dataset, queue_dir, lock_fd)
             summary["tasks"].append(result)
             publish()
             if result["exit_code"]:
@@ -184,7 +202,7 @@ def run(queue_dir, dataset, seeds, mode, continue_on_error):
         # 第二阶段仅显式启用时运行，并在所有训练退出之后开始；测试指标不反馈训练。
         if mode == "train_test":
             for result in completed:
-                tested = launch("test", result["seed"], dataset, queue_dir, Path(result["checkpoint"]))
+                tested = launch("test", result["seed"], dataset, queue_dir, lock_fd, Path(result["checkpoint"]))
                 summary["tasks"].append(tested)
                 publish()
                 if tested["exit_code"]:
@@ -201,6 +219,8 @@ def run(queue_dir, dataset, seeds, mode, continue_on_error):
         traceback.print_exc()
         return 1
     finally:
+        if lock_fd is not None:
+            os.close(lock_fd)
         summary.update(state="cancelled" if STOP_SIGNAL else ("completed" if status == 0 else "failed"), exit_code=status)
         try:
             publish()
