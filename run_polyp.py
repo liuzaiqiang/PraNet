@@ -24,10 +24,8 @@ from medpy.metric import binary as surface
 from lib.PraNet_Res2Net import PraNet
 from utils.utils import CalParams
 
-PROJECT = Path(__file__).resolve().parent
-SHARED = PROJECT.joinpath("../../../..").resolve()
-DATA_ROOT = SHARED / "data/polyp/target"
-WEIGHT = SHARED / "pretrained_pth/res2net/res2net50_v1b_26w_4s-3cf99910.pth"
+from lib.project_paths import PROJECT_ROOT as PROJECT, DEFAULT_POLYP_ROOT as DATA_ROOT, DEFAULT_RES2NET as WEIGHT
+from lib.experiment_paths import experiment_path
 EXTENSIONS = {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp"}
 SCALES = (0.75, 1.0, 1.25)
 RESAMPLE = getattr(Image, "Resampling", Image)
@@ -255,8 +253,8 @@ def options():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("mode",choices=["train","smoke","val","test"])
     p.add_argument("--dataset",default="ColonDB")
-    p.add_argument("--data-root",type=Path,default=Path(os.environ.get("DATA_ROOT",str(DATA_ROOT))))
-    p.add_argument("--pretrained",type=Path,default=Path(os.environ.get("PRETRAINED_WEIGHT",str(WEIGHT))))
+    p.add_argument("--data-root",type=Path,default=Path(os.environ.get("DATA_ROOT") or DATA_ROOT))
+    p.add_argument("--pretrained",type=Path,default=Path(os.environ.get("PRETRAINED_WEIGHT") or WEIGHT))
     p.add_argument("--output-root",type=Path,default=PROJECT/"model_pth")
     p.add_argument("--checkpoint",type=Path)
     p.add_argument("--img-size",type=int,default=352)
@@ -344,7 +342,8 @@ def main():
     for k,v in list(config.items()):
         if isinstance(v,Path):
             config[k]=str(v.resolve())
-    folder=a.output_root/("SMOKE_TEST" if a.mode=="smoke" else "Polyp")/("dataset_"+a.dataset)/"encoder_res2net50"/f"img_{a.img_size}"/f"batch_{a.batch_size}"/f"epochs_{a.epochs}"/f"lr_{a.lr}"/f"seed_{a.seed}"/runid
+    folder=experiment_path(a.output_root,"SMOKE_TEST" if a.mode=="smoke" else "Polyp",
+                           a.dataset,"res2net50",a.img_size,a.batch_size,a.epochs,a.lr,a.seed,runid)
     folder.mkdir(parents=True,exist_ok=False)
     (PROJECT/"logs").mkdir(exist_ok=True)
     # nohup 已重定向标准输出及错误；只用 StreamHandler，避免同一日志重复写入。
