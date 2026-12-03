@@ -94,7 +94,7 @@ CONTINUE_ON_ERROR=1 bash sh/run_seed_queue.sh polyp 2222 3407 5678
 
 - 参数：polyp 为通用启动器键，colondb 为 ColonDB 专用别名；DATASET_NAME 与现有单次入口一致。仅使用本模型既有二分类息肉数据，不扩展 Synapse、ACDC，不引入动态 TopN。种子为 0 到 4294967295 的非负整数，禁止重复。默认 QUEUE_MODE=train，CONTINUE_ON_ERROR=0，RUN_PURPOSE 可记录实验目的。
 - CUDA_DEVICE、CONDA_BASE、CONDA_ENV_PREFIX、IMG_SIZE、BATCH_SIZE、MAX_EPOCHS、BASE_LR、NUM_WORKERS、DATA_ROOT、PRETRAINED_WEIGHT、OUTPUT_ROOT 等配置由队列传递至原单次启动器。每个 seed 独立创建模型及优化器，重新加载同一预训练权重，不接续上一 seed。超参数目录结构仍由 run_polyp.py 原逻辑生成。不要在队列运行时修改代码、数据或启动脚本。
-- QUEUE_PYTHON 默认 Conda base/bin/python，只用于标准库调度；每个训练/测试启动器仍激活 CONDA_ENV_PREFIX。没有任何 GPU 资源预留或跨队列全局锁；同一队列严格串行，但请避免自行在同一 GPU 并行启动多个队列。
+- QUEUE_PYTHON 默认 Conda base/bin/python，只用于标准库调度；每个训练/测试启动器仍激活 CONDA_ENV_PREFIX。同一队列严格串行；新增本机同一 Linux 用户、同一 GPU 编号的 PraNet 队列排他锁（/tmp/pranet-seed-queue-UID/gpu_N.lock），不同克隆目录也共享。重复队列立即拒绝启动训练，队列日志及 exit_code 记录失败；锁由控制器和后台子进程继承，最后持有者退出后自动释放，不需要删除锁文件。CUDA_DEVICE 必须为单个非负 GPU 编号；不同 GPU 编号可并行执行独立队列。该锁不覆盖其他用户、其他模型、直接运行 Python 或单次训练入口，不能当作服务器全局 GPU 资源调度器。请保持 GPU 编号映射一致。
 - 队列日志在项目根 logs/seed_queue_数据集_时间戳_唯一ID/，包含 queue.log、queue.pid、exit_code、queue_summary.json、train_seed_NNN.log（启动器输出）及可选 test_seed_NNN.log。每次训练/测试的详细日志及权重仍按原规则存放；summary 保存实际日志路径、任务退出码、真实 run_dir、best.pth、验证最优指标及可选测试汇总。测试根据同次训练输出的确切目录和 config.json/Run ID/seed 核对权重，不搜索最新目录。只有队列结束且 exit_code 为0才表示所有计划任务成功；非零必须检查日志。队列没有自动断点恢复功能。
 - 停止队列：先核对 queue.pid 对应进程确为本队列，再 kill -TERM 该 PID。调度器停止当前独立子进程组并不再启动下一任务。强制 kill -9 调度器无法执行清理逻辑，应避免。若启动器异常留下同组子进程，或任务成功但输出身份核验失败，即使允许继续普通失败也会停止整条队列。
 - train_test 模式不在训练期间推理 test；不根据测试指标选模型、调参或重新排序。默认只训练，不访问测试推理。测试结果不用于筛选种子；统计论文结果需预先确定种子列表并如实报告失败运行。
