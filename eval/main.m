@@ -15,16 +15,21 @@ close all;
 clc;
 
 % ---- 1. ResultMap Path Setting ----
-ResultMapPath = '../results/';
+ProjectRoot = fileparts(fileparts(mfilename('fullpath')));
+ResultMapPath = [fullfile(ProjectRoot,'results') filesep];
 Models = {'PraNet'}; %{'UNet','UNet++','PraNet','SFA'};
 modelNum = length(Models);
 
 % ---- 2. Ground-truth Datasets Setting ----
-DataPath = '../data/TestDataset/';
+DataPath = getenv('AUTHOR_TEST_ROOT');
+if isempty(DataPath)
+    DataPath = fullfile(ProjectRoot,'..','..','..','..','data','polyp','TestDataset');
+end
+DataPath = [DataPath filesep];
 Datasets = {'CVC-300','CVC-ClinicDB'}; %{'CVC-ClinicDB', 'CVC-ColonDB','ETIS-LaribPolypDB', 'Kvasir','CVC-300'};
 
 % ---- 3. Evaluation Results Save Path Setting ----
-ResDir = './EvaluateResults/';
+ResDir = [fullfile(ProjectRoot,'eval','EvaluateResults') filesep];
 ResName='_result.txt';  % You can change the result name.
 
 Thresholds = 1:-1/255:0;
@@ -78,7 +83,7 @@ for d = 1:datasetNum
             %check size
             if size(resmap, 1) ~= size(gt, 1) || size(resmap, 2) ~= size(gt, 2)
                 resmap = imresize(resmap,size(gt));
-                imwrite(resmap,[resMapPath name]);
+                % 只调整内存中的评价图，禁止覆盖已保存的真实预测。
                 fprintf('Resizing have been operated!! The resmap size is not math with gt in the path: %s!!!\n', [resMapPath name]);
             end
             
