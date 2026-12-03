@@ -6,12 +6,20 @@ PROJECT_DIR="$(cd "$(dirname "${SCRIPT_PATH}")/.." && pwd)"
 # 安装日志采用 EMCAD 的独立任务目录，保留每次失败证据。
 LOG_ROOT="${INSTALL_LOG_ROOT:-${PROJECT_DIR}/sh/logs}"
 # 已安装的 Conda 根目录；默认自动查询，无需再安装 Miniconda。
-CONDA_BASE="${CONDA_BASE:-}"
+CONDA_BASE="${CONDA_BASE-/home/mlf/anaconda3}"
 if [[ -z "${CONDA_BASE}" ]]; then
   command -v conda >/dev/null || { echo "找不到 conda，请先激活 base 或设置 CONDA_BASE" >&2; exit 2; }
   CONDA_BASE="$(conda info --base)"
 fi
-export CONDA_BASE
+CONDA_ENV_PREFIX="${CONDA_ENV_PREFIX:-${CONDA_BASE}/envs/pranet}"
+# 安装到与训练启动器一致的路径。名称也可以显式指定；不允许把依赖装入 base。
+if [[ "${CONDA_ENV_PREFIX}" == */* ]]; then
+  CONDA_ENV_PREFIX="$(realpath -m -- "${CONDA_ENV_PREFIX}")"
+  [[ "${CONDA_ENV_PREFIX}" != "$(realpath -- "${CONDA_BASE}")" ]] || { echo "Refusing to install into base" >&2; exit 2; }
+else
+  [[ "${CONDA_ENV_PREFIX}" != base ]] || { echo "Refusing to install into base" >&2; exit 2; }
+fi
+export CONDA_BASE CONDA_ENV_PREFIX
 [[ -f "${CONDA_BASE}/etc/profile.d/conda.sh" ]] || exit 2
 # 默认 nohup 后台执行，内部 --foreground 分支只运行一次真正安装。
 if [[ "${1:-}" != "--foreground" ]]; then
@@ -37,7 +45,7 @@ step() {
   echo "[STEP COMPLETE] ${key}"
 }
 # 固定独立环境名，发现同名环境则拒绝覆盖。
-ENV_NAME="pranet"
+ENV_NAME="${CONDA_ENV_PREFIX}"
 # 官方 CUDA 11.3 wheel 索引，镜像必须提供同名同版本二进制包。
 TORCH_INDEX="${TORCH_INDEX:-https://download.pytorch.org/whl/cu113}"
 # 普通 Python 包镜像，可通过环境变量覆盖，不更改全局配置。
@@ -49,12 +57,18 @@ source "${CONDA_BASE}/etc/profile.d/conda.sh"
 command -v nvidia-smi >/dev/null || { echo "未发现 NVIDIA 驱动工具" >&2; exit 2; }
 step 01_gpu nvidia-smi --query-gpu=name,driver_version --format=csv
 ENV_JSON="$(conda env list --json)"
-if "${CONDA_BASE}/bin/python" -c 'import json,sys,pathlib; sys.exit(0 if any(pathlib.Path(p).name=="pranet" for p in json.loads(sys.argv[1])["envs"]) else 1)' "${ENV_JSON}"; then
-  echo "pranet 环境已存在；不覆盖，请先人工检查。"
+if "${CONDA_BASE}/bin/python" -c 'import json,sys,pathlib; target=sys.argv[2]; paths=[pathlib.Path(p) for p in json.loads(sys.argv[1])["envs"]]; sys.exit(0 if any(p.resolve()==pathlib.Path(target).resolve() if "/" in target else p.name==target for p in paths) else 1)' "${ENV_JSON}" "${ENV_NAME}"; then
+  echo "目标环境已存在；不覆盖，请先人工检查。"
   exit 2
 fi
+if [[ "${ENV_NAME}" == */* ]]; then
+  [[ ! -e "${ENV_NAME}" ]] || { echo "目标路径已存在，拒绝覆盖" >&2; exit 2; }
+  ENV_ARGS=(--prefix "${ENV_NAME}")
+else
+  ENV_ARGS=(--name "${ENV_NAME}")
+fi
 # Python3.9 和 PyTorch1.11 支持新入口所需 inference_mode/assert_close；比直接使用2.x更接近原环境。
-step 02_conda_create conda create -y -n "${ENV_NAME}" --override-channels -c "${CONDA_CHANNEL}" python=3.9 pip
+step 02_conda_create conda create -y "${ENV_ARGS[@]}" --override-channels -c "${CONDA_CHANNEL}" python=3.9 pip
 conda activate "${ENV_NAME}"
 unset PYTHONPATH PYTHONHOME
 export PYTHONNOUSERSITE=1 PIP_CONFIG_FILE=/dev/null PIP_INDEX_URL="${PIP_INDEX}" MPLBACKEND=Agg
@@ -98,8 +112,8 @@ print("GPU synthetic train step passed; real dataset smoke remains required.")
 PY
 step 09_python_syntax python -m compileall -q lib utils run_polyp.py MyTrain.py MyTest.py tests
 for script in sh/*.sh; do bash -n "${script}"; done
-step 10_synthetic_tests env OMP_NUM_THREADS=2 MKL_NUM_THREADS=2 python -m unittest discover -s tests -p test_reproduction.py -v
+step 10_synthetic_tests env OMP_NUM_THREADS=2 MKL_NUM_THREADS=2 python -m unittest discover -s tests -p "test_*.py" -v
 python -m pip freeze > "${RUN_LOG_DIR}/pip-freeze.txt"
 conda list --explicit > "${RUN_LOG_DIR}/conda-explicit.txt"
-echo "[SUCCESS] ${CONDA_PREFIX}; conda activate pranet"
+echo "[SUCCESS] ${CONDA_PREFIX}; conda activate ${CONDA_ENV_PREFIX}"
 echo "安装及合成测试通过不等于真实数据/GPU正式batch验收通过。"
