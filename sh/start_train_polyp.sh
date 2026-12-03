@@ -125,15 +125,7 @@ PROFILE="${PROFILE:-0}"
 # OBABILITY分别在对应入口追加选项。
 EXTRA=()
 case "${PROFILE}" in 1) EXTRA+=(--profile);; 0) ;; *) exit 2;; esac
-[[ -f "${PRETRAINED_WEIGHT}" ]] || { echo "Missing weight: ${PRETRAINED_WEIGHT}" >&2; exit 2; }
-# 检查数据目录与数据集名，避免将明显无效的任务放入后台；实际样本、权重内容和 GPU 仍由 Python 严格校验。
 [[ "${DATASET_NAME}" =~ ^[A-Za-z0-9_-]+$ ]] || { echo "Invalid DATASET_NAME" >&2; exit 2; }
-for split in train val test; do
-  for kind in images masks; do
-    [[ -d "${DATA_ROOT}/${DATASET_NAME}/${split}/${kind}" ]] || { echo "Missing directory: ${DATA_ROOT}/${DATASET_NAME}/${split}/${kind}" >&2; exit 2; }
-  done
-done
-# 在拼接日志文件名之前拒绝非法或路径穿越形式的数值。
 [[ "${IMG_SIZE}" =~ ^[0-9]+$ && "${BATCH_SIZE}" =~ ^[0-9]+$ && "${MAX_EPOCHS}" =~ ^[0-9]+$ && "${SEED}" =~ ^[0-9]+$ && "${BASE_LR}" =~ ^[0-9]+([.][0-9]+)?([eE][+-]?[0-9]+)?$ ]] || { echo "Invalid numeric hyperparameter" >&2; exit 2; }
 # 保留 EMCAD 风格：训练日志集中于项目根 logs，不埋在超参数目录最深层；唯一时间戳和随机后缀防止覆盖。
 # 以当前时间戳和随机字节组合产生本次任务唯一标识，供Python生成同一实验路径并写入配置。它不是超参数，也不作为模型筛选依据；重复运行相同配置时仍应得到独立结果。
@@ -160,6 +152,15 @@ printf "[INFO] RUN_ID=%s\n" "${RUN_ID}" >> "${LOG_FILE}"
 printf '[ENV] CONDA_BASE=%s CONDA_ENV_PREFIX=%s ACTIVE=%s PYTHON=%s\n' "${CONDA_BASE}" "${CONDA_ENV_PREFIX}" "${CONDA_PREFIX:-}" "$(command -v "${PYTHON_BIN}")" >> "${LOG_FILE}"
 printf 'mode=%s dataset=%s data=%s weight=%s device=%s img=%s batch=%s epochs=%s lr=%s seed=%s workers=%s output=%s\n' "${MODE}" "${DATASET_NAME}" "${DATA_ROOT}" "${PRETRAINED_WEIGHT}" "${DEVICE}" "${IMG_SIZE}" "${BATCH_SIZE}" "${MAX_EPOCHS}" "${BASE_LR}" "${SEED}" "${NUM_WORKERS}" "${OUTPUT_ROOT}" | tee -a "${LOG_FILE}"
 printf '[STARTUP] time=%s CUDA_VISIBLE_DEVICES=%s PROFILE=%s RUN_PURPOSE=%s\n' "$(date '+%F %T %z')" "${CUDA_VISIBLE_DEVICES}" "${PROFILE}" "${RUN_PURPOSE:-}" | tee -a "${LOG_FILE}"
+[[ -f "${PRETRAINED_WEIGHT}" ]] || { echo "[LOAD_FAILED] role=encoder_pretrained path=${PRETRAINED_WEIGHT} error=missing file" | tee -a "${LOG_FILE}" >&2; exit 2; }
+# 检查数据目录与数据集名，避免将明显无效的任务放入后台；实际样本、权重内容和 GPU 仍由 Python 严格校验。
+for split in train val test; do
+  for kind in images masks; do
+    [[ -d "${DATA_ROOT}/${DATASET_NAME}/${split}/${kind}" ]] || { echo "[LOAD_FAILED] role=dataset_directory path=${DATA_ROOT}/${DATASET_NAME}/${split}/${kind} error=missing directory" | tee -a "${LOG_FILE}" >&2; exit 2; }
+  done
+done
+# 在拼接日志文件名之前拒绝非法或路径穿越形式的数值。
+
 # nohup 监护进程负责等待真实 Python 进程并记录退出码；关闭 SSH 后仍能继续执行（前提是服务器未主动清理会话进程）。
 # Python PID 与监护 PID 分开记录，停止任务时应向 Python PID 发送 TERM；exit_code=0 才表示程序正常退出。
 nohup env PRANET_RUN_ID="${RUN_ID}" PRANET_LAUNCH_LOG="${LOG_FILE}" bash -c '
