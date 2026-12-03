@@ -2,7 +2,7 @@ import torch.nn as nn
 import math
 from pathlib import Path
 import os
-import torch.utils.model_zoo as model_zoo
+from lib.project_paths import DEFAULT_PRETRAINED_DIR, DEFAULT_RES2NET, require_weight
 import torch
 import torch.nn.functional as F
 
@@ -164,7 +164,7 @@ class Res2Net(nn.Module):
         return x
 
 
-def res2net50_v1b(pretrained=False, **kwargs):
+def res2net50_v1b(pretrained=False, pretrained_path=None, **kwargs):
     """Constructs a Res2Net-50_v1b lib.
     Res2Net-50 refers to the Res2Net-50_v1b_26w_4s.
     Args:
@@ -172,18 +172,19 @@ def res2net50_v1b(pretrained=False, **kwargs):
     """
     model = Res2Net(Bottle2neck, [3, 4, 6, 3], baseWidth=26, scale=4, **kwargs)
     if pretrained:
-        model.load_state_dict(model_zoo.load_url(model_urls['res2net50_v1b_26w_4s']))
+        model.load_state_dict(torch.load(str(require_weight(pretrained_path, "PRETRAINED_WEIGHT", DEFAULT_RES2NET)), map_location="cpu"), strict=True)
     return model
 
 
-def res2net101_v1b(pretrained=False, **kwargs):
+def res2net101_v1b(pretrained=False, pretrained_path=None, **kwargs):
     """Constructs a Res2Net-50_v1b_26w_4s lib.
     Args:
         pretrained (bool): If True, returns a lib pre-trained on ImageNet
     """
     model = Res2Net(Bottle2neck, [3, 4, 23, 3], baseWidth=26, scale=4, **kwargs)
     if pretrained:
-        model.load_state_dict(model_zoo.load_url(model_urls['res2net101_v1b_26w_4s']))
+        default = DEFAULT_PRETRAINED_DIR / "res2net" / "res2net101_v1b_26w_4s-0812c246.pth"
+        model.load_state_dict(torch.load(str(require_weight(pretrained_path, "PRETRAINED_WEIGHT", default)), map_location="cpu"), strict=True)
     return model
 
 
@@ -195,37 +196,34 @@ def res2net50_v1b_26w_4s(pretrained=False, pretrained_path=None, **kwargs):
     model = Res2Net(Bottle2neck, [3, 4, 6, 3], baseWidth=26, scale=4, **kwargs)
     if pretrained:
         # 项目根目录向上四级；与 EMCAD 公共 pretrained_pth 根一致。
-        project = Path(__file__).resolve().parents[1]
-        default = project.joinpath("../../../..", "pretrained_pth", "res2net",
-                                   "res2net50_v1b_26w_4s-3cf99910.pth").resolve()
-        path = Path(pretrained_path or os.environ.get("PRETRAINED_WEIGHT") or default)
-        if not path.is_file():
-            raise FileNotFoundError(f"Required Res2Net ImageNet weight not found: {path}")
-        # 完整分类骨干需要严格匹配，不能因加载失败而静默改成随机初始化。
+        path = require_weight(pretrained_path, "PRETRAINED_WEIGHT", DEFAULT_RES2NET)
         model_state = torch.load(str(path), map_location="cpu")
         model.load_state_dict(model_state, strict=True)
     return model
 
 
-def res2net101_v1b_26w_4s(pretrained=False, **kwargs):
+def res2net101_v1b_26w_4s(pretrained=False, pretrained_path=None, **kwargs):
     """Constructs a Res2Net-50_v1b_26w_4s lib.
     Args:
         pretrained (bool): If True, returns a lib pre-trained on ImageNet
     """
     model = Res2Net(Bottle2neck, [3, 4, 23, 3], baseWidth=26, scale=4, **kwargs)
     if pretrained:
-        model.load_state_dict(model_zoo.load_url(model_urls['res2net101_v1b_26w_4s']))
+        default = DEFAULT_PRETRAINED_DIR / "res2net" / "res2net101_v1b_26w_4s-0812c246.pth"
+        model.load_state_dict(torch.load(str(require_weight(pretrained_path, "PRETRAINED_WEIGHT", default)), map_location="cpu"), strict=True)
     return model
 
 
-def res2net152_v1b_26w_4s(pretrained=False, **kwargs):
+def res2net152_v1b_26w_4s(pretrained=False, pretrained_path=None, **kwargs):
     """Constructs a Res2Net-50_v1b_26w_4s lib.
     Args:
         pretrained (bool): If True, returns a lib pre-trained on ImageNet
     """
     model = Res2Net(Bottle2neck, [3, 8, 36, 3], baseWidth=26, scale=4, **kwargs)
     if pretrained:
-        model.load_state_dict(model_zoo.load_url(model_urls['res2net152_v1b_26w_4s']))
+        # 原代码未提供152层官方文件名和链接，不猜测文件来源。
+        default = DEFAULT_PRETRAINED_DIR / "res2net" / "res2net152_v1b_26w_4s.pth"
+        model.load_state_dict(torch.load(str(require_weight(pretrained_path, "PRETRAINED_WEIGHT", default)), map_location="cpu"), strict=True)
     return model
 
 
