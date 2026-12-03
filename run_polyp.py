@@ -8,6 +8,9 @@ import json
 import logging
 import math
 import os
+import platform
+import sys
+from importlib import metadata
 import random
 import re
 import subprocess
@@ -59,6 +62,53 @@ def json_write(path, data):
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(clean(data),ensure_ascii=False,indent=2,default=str,allow_nan=False),encoding="utf-8")
     tmp.replace(path)
+
+
+def runtime_metadata(device):
+    """只采集实验相关环境；不转储全部环境变量，不修改随机种子或训练状态。"""
+    packages={}
+    for name in ("torch", "torchvision", "numpy", "scipy", "Pillow", "MedPy", "SimpleITK", "thop"):
+        try:
+            packages[name]=metadata.version(name)
+        except metadata.PackageNotFoundError:
+            packages[name]=None
+    git={}
+    for key, args in (("commit", ["rev-parse", "HEAD"]),
+                      ("branch", ["rev-parse", "--abbrev-ref", "HEAD"]),
+                      ("tracked_changes", ["status", "--porcelain", "--untracked-files=no"])):
+        try:
+            git[key]=subprocess.check_output(["git", *args], cwd=PROJECT, text=True,
+                                             stderr=subprocess.STDOUT, timeout=10).strip()
+        except (OSError, subprocess.SubprocessError) as exc:
+            git[key]=None
+            git[key+"_error"]=type(exc).__name__
+    info={"started_at":time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+          "hostname":platform.node(), "platform":platform.platform(),
+          "python_version":platform.python_version(), "python_executable":sys.executable,
+          "working_directory":str(Path.cwd()), "project_root":str(PROJECT),
+          "argv":list(sys.argv), "pid":os.getpid(), "device":str(device),
+          "packages":packages, "git":git, "torch_cuda_version":torch.version.cuda,
+          "cudnn_version":torch.backends.cudnn.version(),
+          "cudnn_deterministic":torch.backends.cudnn.deterministic,
+          "cudnn_benchmark":torch.backends.cudnn.benchmark,
+          "environment":{key:os.environ.get(key) for key in
+                         ("CONDA_BASE","CONDA_ENV_PREFIX","CONDA_PREFIX","CUDA_VISIBLE_DEVICES",
+                          "RUN_PURPOSE","PRANET_RUN_ID","PRANET_LAUNCH_LOG","PRANET_QUEUE_WAIT")}}
+    if device.type=="cuda":
+        idx=device.index if device.index is not None else torch.cuda.current_device()
+        props=torch.cuda.get_device_properties(idx)
+        info["gpu"]={"logical_index":idx,"name":props.name,"total_memory_bytes":props.total_memory,
+                     "compute_capability":[props.major,props.minor],
+                     "visible_device_count":torch.cuda.device_count()}
+    return info
+
+
+def log_config(label, config):
+    """打印启动配置但不重复输出几千条数据集指纹；完整 manifest 仍保存在 JSON 和 checkpoint。"""
+    compact={k:v for k,v in config.items() if k!="manifest"}
+    if "manifest" in config:
+        compact["manifest_counts"]={k:len(v) for k,v in config["manifest"].items()}
+    logging.info("%s:\n%s",label,json.dumps(compact,ensure_ascii=False,indent=2,default=str))
 
 
 # 构建确定性的文件stem索引，拒绝同一目录中出现相同stem的不同文件。图像与掩膜随后按键集合精确配对，而不是分别排序后按位置硬配对。大小写归一化能帮助发现潜在冲突，但文
@@ -391,9 +441,27 @@ def main():
     if not re.fullmatch(r"[0-9]{14}_[0-9a-f]{8,32}",runid):
         raise ValueError("Invalid PRANET_RUN_ID")
     launch_log=os.environ.get("PRANET_LAUNCH_LOG")
+    # 在耗时的数据预检和权重加载之前打印实际命令参数，失败的启动也能在 nohup 日志中追溯。
+    print("[START] "+json.dumps({"run_id":runid,"arguments":vars(a)},ensure_ascii=False,default=str),flush=True)
     if a.mode in ("val","test"):
         if a.checkpoint is None or not a.checkpoint.is_file():
             raise FileNotFoundError("Provide an existing --checkpoint")
+        folder=a.checkpoint.resolve().parent/"test_results"/(a.mode+"_"+runid)
+        # 后台启动器已原子创建本次测试目录并打开 test.log；严禁复用其他历史目录。
+        if launch_log:
+            if Path(launch_log).resolve() != (folder/"test.log").resolve() or not folder.is_dir() or not Path(launch_log).is_file():
+                raise RuntimeError("Background launcher log/run directory mismatch")
+            logging.basicConfig(level=logging.INFO,format="%(asctime)s %(message)s",handlers=[logging.StreamHandler()])
+        else:
+            # 创建本次样本或实验独立目录，明确禁止复用已有同名目录。这样重复运行不会无提示覆盖旧预测和日志；如果出现相同ID，应检查数据索引及Run ID，而不是设置exist_ok=
+            # True掩盖冲突。公共数据和预训练目录不用于保存新训练产物。
+            folder.mkdir(parents=True,exist_ok=False)
+            logging.basicConfig(filename=folder/"test.log",level=logging.INFO,format="%(asctime)s %(message)s")
+        eval_config={"run_id":runid,"split":a.mode,"dataset":a.dataset,
+                     "checkpoint":str(a.checkpoint.resolve()),"data_root":str(root),
+                     "save_probability":a.save_probability,"runtime":runtime_metadata(device)}
+        json_write(folder/"evaluation_config.json",eval_config)
+        log_config("EVALUATION_START",eval_config)
         ck=torch.load(a.checkpoint,map_location="cpu")
         config=ck["config"]
         if config["dataset"]!=a.dataset:
@@ -401,6 +469,15 @@ def main():
         if config["mode"]=="smoke" and a.mode=="test":
             raise ValueError("SMOKE checkpoint cannot be used for formal test")
         size=config["img_size"]
+        # 区分权重生成配置与本次评估配置；config.json 保持训练配置格式，兼容既有工具。
+        eval_config.update(img_size=size,checkpoint_epoch=ck["epoch"],
+                           training_run_id=config.get("run_id"),training_seed=config.get("seed"),
+                           best_validation=ck.get("best_validation"),
+                           checkpoint_sha256=sha(a.checkpoint))
+        json_write(folder/"evaluation_config.json",eval_config)
+        json_write(folder/"config.json",config)
+        log_config("CHECKPOINT_TRAINING_CONFIG",config)
+        log_config("EVALUATION_EFFECTIVE_CONFIG",eval_config)
         actual=preflight(root,size)
         if actual!=config["manifest"]:
             raise ValueError("Current data manifest differs from training checkpoint")
@@ -415,23 +492,11 @@ def main():
         # 参数。严格加载可捕获模型变体或版本错误，但还需要在相同输入与eval状态下比较预测一致性。
         model.load_state_dict(ck["model"],strict=True)
         model.to(device)
-        folder=a.checkpoint.resolve().parent/"test_results"/(a.mode+"_"+runid)
-        # 后台启动器已原子创建本次测试目录并打开 test.log；严禁复用其他历史目录。
-        if launch_log:
-            if Path(launch_log).resolve() != (folder/"test.log").resolve() or not folder.is_dir() or not Path(launch_log).is_file():
-                raise RuntimeError("Background launcher log/run directory mismatch")
-            logging.basicConfig(level=logging.INFO,format="%(asctime)s %(message)s",handlers=[logging.StreamHandler()])
-        else:
-            # 创建本次样本或实验独立目录，明确禁止复用已有同名目录。这样重复运行不会无提示覆盖旧预测和日志；如果出现相同ID，应检查数据索引及Run ID，而不是设置exist_ok=
-            # True掩盖冲突。公共数据和预训练目录不用于保存新训练产物。
-            folder.mkdir(parents=True,exist_ok=False)
-            logging.basicConfig(filename=folder/"test.log",level=logging.INFO,format="%(asctime)s %(message)s")
-        logging.info("checkpoint=%s epoch=%s config=%s",a.checkpoint,ck["epoch"],config)
+        logging.info("checkpoint=%s epoch=%s; dataset manifest verified",a.checkpoint,ck["epoch"])
         ds=Polyp(root,a.mode,size)
         rows,stats=evaluate_readonly(model,ds,device,folder=folder,save_prob=a.save_probability)
         write_rows(folder/"metrics.csv",rows)
         json_write(folder/"summary.json",stats)
-        json_write(folder/"config.json",config)
         logging.info("summary=%s",stats)
         print(folder,stats)
         return
@@ -442,15 +507,22 @@ def main():
         torch.cuda.manual_seed_all(a.seed)
     torch.backends.cudnn.deterministic=True
     torch.backends.cudnn.benchmark=False
-    manifests=preflight(root,a.img_size)
     if not a.pretrained.is_file():
         raise FileNotFoundError(a.pretrained)
     config=vars(a).copy()
-    config.update(run_id=runid,launcher_log=launch_log,manifest=manifests,weight_sha256=sha(a.pretrained),
+    config.update(run_id=runid,launcher_log=launch_log,
+        runtime=runtime_metadata(device),
         git_commit=subprocess.check_output(["git","rev-parse","HEAD"],cwd=PROJECT,text=True).strip(),
         torch_version=str(torch.__version__),cuda_version=torch.version.cuda,scales=SCALES,
         threshold=.5,postprocess="sigmoid then per-image minmax",selection="strictly improved validation Dice; earlier epoch tie",
-        test_inference_during_training=False)
+        test_inference_during_training=False,
+        model="PraNet V1",encoder="Res2Net50-v1b-26w-4s",prediction_heads=4,
+        loss="sum of four equally weighted structure losses (weighted BCE + weighted IoU)",
+        gradient_clip_value=.5,normalization_mean=MEAN.tolist(),normalization_std=STD.tolist(),
+        actual_scale_sizes=[int(round(a.img_size*rate/32)*32) for rate in SCALES],
+        effective_epochs=1 if a.mode=="smoke" else a.epochs,
+        effective_batch_limit=2 if a.mode=="smoke" else None,
+        data_preflight_completed=False)
     for k,v in list(config.items()):
         if isinstance(v,Path):
             config[k]=str(v.resolve())
@@ -468,11 +540,20 @@ def main():
         handlers.insert(0,logging.FileHandler(PROJECT/"logs"/("train_"+a.dataset+"_"+a.mode+"_"+runid+".log")))
     logging.basicConfig(level=logging.INFO,format="%(asctime)s %(message)s",handlers=handlers)
     json_write(folder/"config.json",config)
-    logging.info("output=%s; train/val/test counts=%s",folder,{k:len(v) for k,v in manifests.items()})
+    log_config("TRAIN_START",config)
+    logging.info("output=%s; starting data and pretrained weight preflight",folder)
+    manifests=preflight(root,a.img_size)
+    config.update(manifest=manifests,weight_sha256=sha(a.pretrained),data_preflight_completed=True)
+    json_write(folder/"config.json",config)
+    logging.info("preflight completed; train/val/test counts=%s pretrained_sha256=%s",
+                 {k:len(v) for k,v in manifests.items()},config["weight_sha256"])
     model=PraNet(pretrained=True,pretrained_path=a.pretrained).to(device)
     total=sum(p.numel() for p in model.parameters())
     trainable=sum(p.numel() for p in model.parameters() if p.requires_grad)
-    json_write(folder/"complexity.json",{"registered_params":total,"trainable_params":trainable,"frozen_params":total-trainable})
+    complexity={"registered_params":total,"trainable_params":trainable,"frozen_params":total-trainable}
+    json_write(folder/"complexity.json",complexity)
+    config["complexity"]=complexity
+    logging.info("model complexity=%s",complexity)
     if a.profile:
         from contextlib import redirect_stdout
         # 将模型切换为评估模式，冻结BN运行统计并关闭训练态随机行为。仅关闭梯度不能替代该操作；若未调用eval，模型仍可能根据验证或测试样本改变BN缓冲区，导致指标不可复现及数据
@@ -486,6 +567,13 @@ def main():
     optimizer=torch.optim.Adam(model.parameters(),lr=a.lr)
     train=DataLoader(Polyp(root,"train",a.img_size),batch_size=a.batch_size,shuffle=True,num_workers=a.workers,pin_memory=device.type=="cuda")
     val=Polyp(root,"val",a.img_size)
+    config["optimizer"]={"class":type(optimizer).__name__,"defaults":optimizer.defaults,
+                         "param_groups":[{k:v for k,v in group.items() if k!="params"} for group in optimizer.param_groups]}
+    config["loader"]={"train_batches_per_epoch":len(train),"train_samples":len(train.dataset),
+                      "val_samples":len(val),"shuffle_train":True,"drop_last":train.drop_last,
+                      "pin_memory":train.pin_memory,"workers":train.num_workers}
+    json_write(folder/"config.json",config)
+    log_config("TRAIN_EFFECTIVE_CONFIG",config)
     best_dice=float("-inf")
     best_validation=None
     history=[]
