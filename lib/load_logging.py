@@ -18,9 +18,17 @@ def emit_load(message, error=False):
 @contextmanager
 def load_event(role, path, detail="", report=True):
     """在真实读取/校验完成后输出 SUCCESS；异常原样抛出且始终记录 FAILED。"""
+    # 高频 DataLoader 读取仅在失败时解析路径并打印；不为成功重复读取执行额外文件系统查询。
+    if not report:
+        try:
+            yield
+        except Exception as exc:
+            emit_load(f"[LOAD_FAILED] role={role} path={path} error={type(exc).__name__}: {exc}", error=True)
+            raise
+        return
     resolved = str(Path(path).expanduser().resolve())
     key = (role, resolved, detail)
-    first = report and key not in _REPORTED
+    first = key not in _REPORTED
     suffix = f" {detail}" if detail else ""
     started = time.perf_counter()
     if first:
