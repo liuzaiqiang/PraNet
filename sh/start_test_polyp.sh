@@ -8,26 +8,24 @@ set -euo pipefail
 # 型训练而把整个数据集复制进仓库。
 PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "${PROJECT_DIR}"
-# 默认使用新安装的 pranet 环境；显式指定 PYTHON_BIN 可绕过自动激活。
+# 默认使用指定服务器的 Conda base 与 pranet 环境；启动前必定激活，失败立即退出。
 # 该参数表示 Conda 自身安装根目录，例如 miniconda3 所在位置，而非某个虚拟环境的目录。脚本优先读取用户显式设置的 CONDA_BASE，否则通过 conda i
 # nfo --base 自动识别已经存在的 Conda 安装。后续 source 其 etc/profile.d/conda.sh，目的在于向非交互 Shell 注册 conda
 #  activate 所依赖的函数。只改变本次脚本进程环境，不安装新的 Conda，不编辑服务器全局配置，也不修改 EMCAD 环境。如果命令找不到或文件不存在，启动器会在正式训
 # 练前停止并说明原因，避免悄悄使用系统 Python 导致依赖或 CUDA 版本混乱。
-CONDA_BASE="${CONDA_BASE:-}"
-# 该参数用于指定实际训练或测试的 Conda 环境，可以填写完整路径，也可以留空让脚本默认激活名为 pranet 的独立环境。它与 CONDA_BASE 不同，后者用于加载 Co
-# nda 初始化脚本，前者决定使用哪一套 Python、PyTorch、torchvision 及科学计算依赖。服务器同时部署多个医学图像分割工程时，不应默认借用另一个模型的环境
-# ，尤其是原论文年代相差较大时。环境安装脚本会创建 pranet，若用户显式选择其他环境，应先验证模型前后向、CUDA 和依赖导入；不要把成功切换环境误解为模型已达到正式训练验收
-# 标准。
-CONDA_ENV_PREFIX="${CONDA_ENV_PREFIX:-pranet}"
-if [[ -z "${PYTHON_BIN:-}" || -n "${CONDA_BASE}" ]]; then
-  if [[ -z "${CONDA_BASE}" ]]; then
-    command -v conda >/dev/null || { echo "Conda not found; activate base or set CONDA_BASE" >&2; exit 2; }
-    CONDA_BASE="$(conda info --base)"
-  fi
-  [[ -f "${CONDA_BASE}/etc/profile.d/conda.sh" ]] || { echo "Invalid Conda configuration" >&2; exit 2; }
-  source "${CONDA_BASE}/etc/profile.d/conda.sh"
-  conda activate "${CONDA_ENV_PREFIX}"
+CONDA_BASE="${CONDA_BASE-/home/mlf/anaconda3}"
+# 服务器环境路径可填写完整绝对路径，或填写 Conda 环境名；默认是本模型 pranet，不沿用 transunet。
+# Bash 的 ${VAR-default} 仅在变量未设置时使用默认值；显式传 CONDA_BASE= 可要求自动发现当前 base。
+# 如果服务器路径不一样，直接修改以下两行默认值，或在命令前传入环境变量，无须更改任何 Python 代码。
+CONDA_ENV_PREFIX="${CONDA_ENV_PREFIX-${CONDA_BASE:+${CONDA_BASE}/envs/pranet}}"
+if [[ -z "${CONDA_BASE}" ]]; then
+  command -v conda >/dev/null || { echo "Conda not found; activate base or set CONDA_BASE" >&2; exit 2; }
+  CONDA_BASE="$(conda info --base)"
 fi
+CONDA_ENV_PREFIX="${CONDA_ENV_PREFIX:-${CONDA_BASE}/envs/pranet}"
+[[ -f "${CONDA_BASE}/etc/profile.d/conda.sh" ]] || { echo "Invalid CONDA_BASE: ${CONDA_BASE}" >&2; exit 2; }
+source "${CONDA_BASE}/etc/profile.d/conda.sh"
+conda activate "${CONDA_ENV_PREFIX}"
 # 当前环境的 Python 解释器；可以传入独立虚拟环境的绝对路径，避免混用解释器。
 # 该参数是最终运行 run_polyp.py 的 Python 解释器命令，默认 python，正常情况下它由前面已激活的 Conda 环境提供。也可以明确传入某个虚拟环境下的 
 # Python 绝对路径进行可控调试。使用 command -v 验证命令是否存在，可以提前排除拼写错误或环境未激活的问题，但这只能证明可执行文件存在，不能证明 PyTorch、
@@ -35,6 +33,7 @@ fi
 # 志及依赖清单应记录所使用的实际路径。
 PYTHON_BIN="${PYTHON_BIN:-python}"
 command -v "${PYTHON_BIN}" >/dev/null
+printf '[ENV] CONDA_BASE=%s CONDA_ENV_PREFIX=%s ACTIVE=%s PYTHON=%s\n' "${CONDA_BASE}" "${CONDA_ENV_PREFIX}" "${CONDA_PREFIX:-}" "$(command -v "${PYTHON_BIN}")"
 # 选择物理 GPU；CUDA_VISIBLE_DEVICES 只暴露选定设备，PyTorch 内部 cuda:0 是可见设备的逻辑编号。
 # CUDA_VISIBLE_DEVICES决定PyTorch进程能看到哪些物理GPU，默认取CUDA_DEVICE=0。指定1时物理第二张卡通常在程序内部映射为cuda:0
 # ，不能混用物理与逻辑编号。它不会改变显卡功率，也不代表启用了多卡训练。
@@ -114,6 +113,7 @@ STATUS_FILE="${RUN_DIR}/exit_code"
 SUPERVISOR_FILE="${RUN_DIR}/supervisor.pid"
 (set -o noclobber; : > "${LOG_FILE}")
 printf "[INFO] RUN_ID=%s\n" "${RUN_ID}" >> "${LOG_FILE}"
+printf '[ENV] CONDA_BASE=%s CONDA_ENV_PREFIX=%s ACTIVE=%s PYTHON=%s\n' "${CONDA_BASE}" "${CONDA_ENV_PREFIX}" "${CONDA_PREFIX:-}" "$(command -v "${PYTHON_BIN}")" >> "${LOG_FILE}"
 printf 'split=%s checkpoint=%s dataset=%s data=%s device=%s save_probability=%s\n' "${SPLIT}" "${CKPT}" "${DATASET_NAME}" "${DATA_ROOT}" "${DEVICE}" "${SAVE_PROBABILITY}" | tee -a "${LOG_FILE}"
 # nohup 监护进程负责等待真实 Python 进程并记录退出码；关闭 SSH 后仍能继续执行（前提是服务器未主动清理会话进程）。
 # Python PID 与监护 PID 分开记录，停止任务时应向 Python PID 发送 TERM；exit_code=0 才表示程序正常退出。
