@@ -4,6 +4,11 @@ import os
 from pathlib import Path
 import argparse
 from datetime import datetime
+import random
+import uuid
+import numpy as np
+from lib.project_paths import DEFAULT_AUTHOR_TRAIN, DEFAULT_RES2NET, PROJECT_ROOT
+from lib.experiment_paths import experiment_path
 from lib.PraNet_Res2Net import PraNet
 from utils.dataloader import get_loader
 from utils.utils import clip_gradient, adjust_lr, AvgMeter
@@ -63,8 +68,7 @@ def train(train_loader, model, optimizer, epoch):
                   '[lateral-2: {:.4f}, lateral-3: {:0.4f}, lateral-4: {:0.4f}, lateral-5: {:0.4f}]'.
                   format(datetime.now(), epoch, opt.epoch, i, total_step,
                          loss_record2.show(), loss_record3.show(), loss_record4.show(), loss_record5.show()))
-    save_path = 'snapshots/{}/'.format(opt.train_save)
-    os.makedirs(save_path, exist_ok=True)
+    save_path = str(opt.run_dir) + os.sep
     if epoch % 10 == 0 or epoch == opt.epoch:
         torch.save(model.state_dict(), save_path + 'PraNet-%d.pth' % epoch)
         print('[Saving Snapshot:]', save_path + 'PraNet-%d.pth'% epoch)
@@ -87,14 +91,24 @@ if __name__ == '__main__':
     parser.add_argument('--decay_epoch', type=int,
                         default=50, help='every n epochs decay learning rate')
     parser.add_argument('--train_path', type=str,
-                        default=str((Path(__file__).resolve().parent / '../../../../data/polyp/TrainDataset').resolve()), help='path to train dataset')
+                        default=str(os.environ.get('AUTHOR_TRAIN_ROOT') or DEFAULT_AUTHOR_TRAIN), help='path to train dataset')
     parser.add_argument('--train_save', type=str,
                         default='PraNet_Res2Net')
+    parser.add_argument('--seed', type=int, default=2222)
+    parser.add_argument('--pretrained', default=str(os.environ.get('PRETRAINED_WEIGHT') or DEFAULT_RES2NET))
+    parser.add_argument('--output_root', type=Path, default=PROJECT_ROOT/'model_pth')
     opt = parser.parse_args()
+    random.seed(opt.seed)
+    np.random.seed(opt.seed)
+    torch.manual_seed(opt.seed)
+    torch.cuda.manual_seed_all(opt.seed)
+    opt.run_dir = experiment_path(opt.output_root, 'AuthorPolyp', opt.train_save, 'res2net50', opt.trainsize, opt.batchsize, opt.epoch, opt.lr, opt.seed, datetime.now().strftime('%Y%m%d%H%M%S')+'_'+uuid.uuid4().hex[:8])
+    opt.run_dir.mkdir(parents=True, exist_ok=False)
+    print('Author protocol output:', opt.run_dir)
 
     # ---- build models ----
     # torch.cuda.set_device(0)  # set your gpu device
-    model = PraNet().cuda()
+    model = PraNet(pretrained_path=opt.pretrained).cuda()
 
     # ---- flops and params ----
     # from utils.utils import CalParams
