@@ -2,6 +2,8 @@ import torch
 import torch.nn.functional as F
 import numpy as np
 import os, argparse
+from datetime import datetime
+import uuid
 from pathlib import Path
 from lib.project_paths import DEFAULT_AUTHOR_TEST, DEFAULT_PRETRAINED_DIR, PROJECT_ROOT
 from PIL import Image
@@ -15,10 +17,13 @@ parser.add_argument('--data_root', type=Path, default=Path(os.environ.get('AUTHO
 opt = parser.parse_args()
 if not Path(opt.pth_path).is_file():
     raise FileNotFoundError(opt.pth_path)
+run_root = PROJECT_ROOT/'results'/'author_runs'/(datetime.now().strftime('%Y%m%d%H%M%S')+'_'+uuid.uuid4().hex[:8])
+run_root.mkdir(parents=True, exist_ok=False)
+print('Author prediction root:', run_root)
 
 for _data_name in ['CVC-300', 'CVC-ClinicDB', 'Kvasir', 'CVC-ColonDB', 'ETIS-LaribPolypDB']:
     data_path = str(opt.data_root / _data_name)
-    save_path = str(PROJECT_ROOT / 'results' / 'PraNet' / _data_name) + os.sep
+    save_path = str(run_root / 'PraNet' / _data_name) + os.sep
     model = PraNet(pretrained=False)
     model.load_state_dict(torch.load(opt.pth_path, map_location='cpu'), strict=True)
     model.cuda()
