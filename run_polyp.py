@@ -197,7 +197,8 @@ def preflight(root,size):
     """生成所有划分内容指纹；拒绝同名或完全相同图像跨 split。不能替代患者/视频级审计。"""
     manifests, seen_ids, seen_hash = {}, {}, {}
     for split in ("train","val","test"):
-        ds = Polyp(root,split,size)
+        with load_event("dataset_index", root/split, detail="image/mask pairing"):
+            ds = Polyp(root,split,size)
         with load_event("dataset_manifest", root/split, detail=f"samples={len(ds)}; SHA256"):
             rows = ds.manifest()
         # 提前解码所有样本，检查真实尺寸、标签范围及损坏文件；不执行测试模型推理。
@@ -497,6 +498,7 @@ def main():
                 best=json.loads(best_path.read_text(encoding="utf-8"))
                 if a.checkpoint.name!="best.pth" or ck["epoch"]!=best["epoch"] or ck.get("best_validation")!=best:
                     raise ValueError("Formal test requires the validation-selected best.pth and matching best_validation.json")
+        logging.info("[LOAD_SKIP] role=encoder_pretrained reason=full segmentation checkpoint restores model")
         model=PraNet(pretrained=False)
         # 将完整分割checkpoint载入同结构PraNet，要求所有参数键、缓冲区及形状正确匹配。此时编码器和解码器均已在训练中保存，不能再读取ImageNet文件覆盖其中部分
         # 参数。严格加载可捕获模型变体或版本错误，但还需要在相同输入与eval状态下比较预测一致性。
