@@ -40,8 +40,7 @@ def parse_options():
         if not re.fullmatch(r"[0-9]+", raw) or len(raw) > 10 or int(raw) > 4294967295:
             parser.error("seed must be an integer in [0, 4294967295], compatible with NumPy")
         seeds.append(int(raw))
-    if len(seeds) != len(set(seeds)):
-        parser.error("duplicate seeds are not independent runs")
+    # 保留输入顺序及重复值；相同 seed 的每次运行由独立任务序号和 Run ID 区分。
     mode = os.environ.get("QUEUE_MODE", "train")
     policy = os.environ.get("CONTINUE_ON_ERROR", "0")
     if mode not in ("train", "train_test") or policy not in ("0", "1"):
@@ -84,7 +83,7 @@ def stop_group(process):
             break
     process.wait()
 
-def launch(stage, seed, dataset, queue_dir, lock_fd, checkpoint=None):
+def launch(stage, seed, dataset, queue_dir, lock_fd, task_index, checkpoint=None):
     """启动单次入口并等待真实监护子进程；不通过文件名猜测下一阶段权重。"""
     if STOP_SIGNAL:
         raise InterruptedError("Queue cancelled")
@@ -97,8 +96,9 @@ def launch(stage, seed, dataset, queue_dir, lock_fd, checkpoint=None):
     else:
         env.pop("CKPT", None)
     launcher = PROJECT / "sh" / ("start_train_polyp.sh" if stage == "train" else "start_test_polyp.sh")
-    launch_log = queue_dir / f"{stage}_seed_{seed}.log"
-    log(f"[START] {stage} seed={seed} launcher_log={launch_log}")
+    # 使用队列位置而非 seed 作为任务身份；重复 seed 不会覆盖日志。
+    launch_log = queue_dir / f"{stage}_task_{task_index:03d}_seed_{seed}.log"
+    log(f"[START] {stage} task={task_index} seed={seed} launcher_log={launch_log}")
     with launch_log.open("x", encoding="utf-8") as stream:
         process = subprocess.Popen(["bash", str(launcher)], cwd=str(PROJECT), env=env,
                                    stdout=stream, stderr=subprocess.STDOUT, start_new_session=True,
@@ -121,7 +121,7 @@ def launch(stage, seed, dataset, queue_dir, lock_fd, checkpoint=None):
             raise RuntimeError("Launcher left processes behind; refusing to advance queue")
     if STOP_SIGNAL:
         raise InterruptedError("Queue cancelled")
-    result = {"stage": stage, "seed": seed, "exit_code": status, "launcher_log": str(launch_log)}
+    result = {"stage": stage, "task_index": task_index, "seed": seed, "exit_code": status, "launcher_log": str(launch_log)}
     # 单次启动器输出明确的日志和退出码路径；任何缺失或冲突都不被视为任务成功。
     fields = {}
     for line in launch_log.read_text(encoding="utf-8", errors="replace").splitlines():
@@ -135,7 +135,7 @@ def launch(stage, seed, dataset, queue_dir, lock_fd, checkpoint=None):
                    Path(fields["EXIT_CODE_FILE"]).read_text().strip() != str(status)):
         raise RuntimeError("Unconfirmed supervisor exit; refusing to advance queue")
     if status:
-        log(f"[FAIL] {stage} seed={seed} exit={status}")
+        log(f"[FAIL] {stage} task={task_index} seed={seed} exit={status}")
         return result
     if set(fields) != {"RUN_ID", "LOG_FILE", "EXIT_CODE_FILE"}:
         raise RuntimeError("Successful launcher did not return required metadata")
@@ -166,7 +166,7 @@ def launch(stage, seed, dataset, queue_dir, lock_fd, checkpoint=None):
         if test_dir != expected.resolve() or not (test_dir / "metrics.csv").is_file():
             raise RuntimeError("Test output directory or metrics missing")
         result.update(test_dir=str(test_dir), metrics=json.loads((test_dir / "summary.json").read_text(encoding="utf-8")))
-    log(f"[DONE] {stage} seed={seed} exit=0")
+    log(f"[DONE] {stage} task={task_index} seed={seed} exit=0")
     return result
 
 def run(queue_dir, dataset, seeds, mode, continue_on_error):
@@ -189,8 +189,8 @@ def run(queue_dir, dataset, seeds, mode, continue_on_error):
         failed = False
         completed = []
         # 第一阶段：每个 seed 独立训练、独立初始化；验证集选择 best.pth。
-        for seed in seeds:
-            result = launch("train", seed, dataset, queue_dir, lock_fd)
+        for task_index, seed in enumerate(seeds, start=1):
+            result = launch("train", seed, dataset, queue_dir, lock_fd, task_index)
             summary["tasks"].append(result)
             publish()
             if result["exit_code"]:
@@ -202,7 +202,8 @@ def run(queue_dir, dataset, seeds, mode, continue_on_error):
         # 第二阶段仅显式启用时运行，并在所有训练退出之后开始；测试指标不反馈训练。
         if mode == "train_test":
             for result in completed:
-                tested = launch("test", result["seed"], dataset, queue_dir, lock_fd, Path(result["checkpoint"]))
+                tested = launch("test", result["seed"], dataset, queue_dir, lock_fd,
+                                result["task_index"], Path(result["checkpoint"]))
                 summary["tasks"].append(tested)
                 publish()
                 if tested["exit_code"]:
