@@ -1,4 +1,7 @@
 import os, argparse
+from pathlib import Path
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+SHARED_ROOT = PROJECT_ROOT.joinpath('..','..','..','..').resolve()
 import imageio
 
 import jittor as jt
@@ -12,12 +15,15 @@ jt.flags.use_cuda = 1
 
 parser = argparse.ArgumentParser()
 parser.add_argument('--testsize', type=int, default=352, help='testing size')
-parser.add_argument('--pth_path', type=str, default='./snapshots/PraNet-ori.pth')
+parser.add_argument('--pth_path', type=str, default=str(SHARED_ROOT/'pretrained_pth'/'pranet'/'PraNet-ori.pth'))
+parser.add_argument('--data_root', default=str(SHARED_ROOT/'data'/'polyp'/'TestDataset'))
 opt = parser.parse_args()
+if not Path(opt.pth_path).is_file():
+    raise FileNotFoundError(opt.pth_path)
 
 for _data_name in ['CVC-300', 'CVC-ClinicDB', 'CVC-ColonDB', 'ETIS-LaribPolypDB', 'Kvasir']:
-    data_path = './data/TestDataset/{}/'.format(_data_name)
-    save_path = './results/PraNet/{}/'.format(_data_name)
+    data_path = str(Path(opt.data_root)/_data_name)
+    save_path = str(PROJECT_ROOT/'results'/'JittorPraNet'/_data_name) + os.sep
     model = PraNet()
     model.load(opt.pth_path)
     model.eval()
@@ -35,7 +41,7 @@ for _data_name in ['CVC-300', 'CVC-ClinicDB', 'CVC-ColonDB', 'ETIS-LaribPolypDB'
         res = res2
         c, h, w = gt.shape
         upsample = nn.upsample(res, size=(h, w), mode='bilinear')
-        res = res.sigmoid().data.squeeze()
+        res = upsample.sigmoid().data.squeeze()
         res = ((res - res.min()) / ((res.max() - res.min()) + 1e-08))
         print('> {} - {}'.format(_data_name, name))
-        imageio.imwrite((save_path + name[0]), res)
+        imageio.imwrite((save_path + name[0]), (res * 255).round().astype('uint8'))
