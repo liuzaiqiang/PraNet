@@ -11,7 +11,8 @@ if [[ -z "${CONDA_BASE}" ]]; then
   command -v conda >/dev/null || { echo "找不到 conda，请先激活 base 或设置 CONDA_BASE" >&2; exit 2; }
   CONDA_BASE="$(conda info --base)"
 fi
-CONDA_ENV_PREFIX="${CONDA_ENV_PREFIX:-${CONDA_BASE}/envs/pranet}"
+CONDA_ENV_PREFIX="${CONDA_ENV_PREFIX-${CONDA_BASE}/envs/pranet}"
+[[ -n "${CONDA_ENV_PREFIX}" ]] || { echo "Empty CONDA_ENV_PREFIX" >&2; exit 2; }
 # 安装到与训练启动器一致的路径。名称也可以显式指定；不允许把依赖装入 base。
 if [[ "${CONDA_ENV_PREFIX}" == */* ]]; then
   CONDA_ENV_PREFIX="$(realpath -m -- "${CONDA_ENV_PREFIX}")"
@@ -44,7 +45,7 @@ step() {
   "$@" 2>&1 | tee "${RUN_LOG_DIR}/${key}.log"
   echo "[STEP COMPLETE] ${key}"
 }
-# 固定独立环境名，发现同名环境则拒绝覆盖。
+# 独立环境默认 pranet 路径，也支持自定义环境名称或绝对路径，发现已存在则拒绝覆盖。
 ENV_NAME="${CONDA_ENV_PREFIX}"
 # 官方 CUDA 11.3 wheel 索引，镜像必须提供同名同版本二进制包。
 TORCH_INDEX="${TORCH_INDEX:-https://download.pytorch.org/whl/cu113}"
