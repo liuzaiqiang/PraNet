@@ -1,6 +1,7 @@
 import torch
 from torch.autograd import Variable
 import os
+from pathlib import Path
 import argparse
 from datetime import datetime
 from lib.PraNet_Res2Net import PraNet
@@ -11,7 +12,7 @@ import torch.nn.functional as F
 
 def structure_loss(pred, mask):
     weit = 1 + 5*torch.abs(F.avg_pool2d(mask, kernel_size=31, stride=1, padding=15) - mask)
-    wbce = F.binary_cross_entropy_with_logits(pred, mask, reduce='none')
+    wbce = F.binary_cross_entropy_with_logits(pred, mask, reduction='none')
     wbce = (weit*wbce).sum(dim=(2, 3)) / weit.sum(dim=(2, 3))
 
     pred = torch.sigmoid(pred)
@@ -64,7 +65,7 @@ def train(train_loader, model, optimizer, epoch):
                          loss_record2.show(), loss_record3.show(), loss_record4.show(), loss_record5.show()))
     save_path = 'snapshots/{}/'.format(opt.train_save)
     os.makedirs(save_path, exist_ok=True)
-    if (epoch+1) % 10 == 0:
+    if epoch % 10 == 0 or epoch == opt.epoch:
         torch.save(model.state_dict(), save_path + 'PraNet-%d.pth' % epoch)
         print('[Saving Snapshot:]', save_path + 'PraNet-%d.pth'% epoch)
 
@@ -86,7 +87,7 @@ if __name__ == '__main__':
     parser.add_argument('--decay_epoch', type=int,
                         default=50, help='every n epochs decay learning rate')
     parser.add_argument('--train_path', type=str,
-                        default='./data/TrainDataset', help='path to train dataset')
+                        default=str((Path(__file__).resolve().parent / '../../../../data/polyp/TrainDataset').resolve()), help='path to train dataset')
     parser.add_argument('--train_save', type=str,
                         default='PraNet_Res2Net')
     opt = parser.parse_args()
@@ -111,7 +112,7 @@ if __name__ == '__main__':
 
     print("#"*20, "Start Training", "#"*20)
 
-    for epoch in range(1, opt.epoch):
+    for epoch in range(1, opt.epoch + 1):
         adjust_lr(optimizer, opt.lr, epoch, opt.decay_rate, opt.decay_epoch)
         train(train_loader, model, optimizer, epoch)
 
