@@ -97,10 +97,11 @@ class aggregation(nn.Module):
 
 class PraNet(nn.Module):
     # res2net based encoder decoder
-    def __init__(self, channel=32):
+    def __init__(self, channel=32, pretrained=True, pretrained_path=None):
         super(PraNet, self).__init__()
         # ---- ResNet Backbone ----
-        self.resnet = res2net50_v1b_26w_4s(pretrained=True)
+        # 训练显式加载本地 ImageNet 权重；完整分割 checkpoint 测试无需重复加载编码器。
+        self.resnet = res2net50_v1b_26w_4s(pretrained=pretrained, pretrained_path=pretrained_path)
         # ---- Receptive Field Block like module ----
         self.rfb2_1 = RFB_modified(512, channel)
         self.rfb3_1 = RFB_modified(1024, channel)
