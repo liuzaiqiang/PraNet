@@ -106,3 +106,19 @@ QUEUE_MODE=train_test bash sh/run_seed_queue.sh polyp 2222 2222 3407 2222
 ```
 
 每个任务启动时独立获取服务器本地秒级时间戳 YYYYMMDD_HHMMSS，队列日志按 seed 和启动时间命名；仅在同秒文件确实存在时追加数字后缀，防止覆盖。task_index 仅用于内部训练/测试关联和汇总，不再作为常规文件名的一部分。同 seed 权重仍位于不同 Run ID 子目录，日志和结果不覆盖。相同 seed 的重复实验可以用于检验复现稳定性，但不得当作不同随机种子统计。
+
+## 实验配置与权重溯源
+训练启动时输出 [START]、TRAIN_START，完成数据预检、模型和优化器创建后输出 TRAIN_EFFECTIVE_CONFIG。项目根 logs/ 下原训练日志保留；权重目录 config.json 在预检前先保存初始配置，并随实际配置完善而原子更新；best.pth、latest.pth 内部的 config 字段保存完整最终训练配置。已有 manifest 逐文件 SHA256 完整持久化，但日志只打印各划分数量，避免重复输出大量样本指纹。
+新增 runtime：本机启动时间及UTC偏移、hostname、操作系统、Python解释器与版本、命令行 argv、工作目录、PID、Conda路径、CUDA_VISIBLE_DEVICES、GPU型号/显存/计算能力、PyTorch/CUDA/cuDNN、依赖版本、Git commit/branch/已跟踪文件变更状态。只记录实验相关环境变量，不记录全部环境；Git 状态不包含未跟踪文件，不能证明完整工作区可复现。
+新增实际配置：网络名称、编码器、输出头、结构损失、梯度裁剪、归一化、实际多尺度尺寸、smoke 实际轮数/批次数限制、参数数量、Adam defaults/param_groups（不含参数张量）、DataLoader 实际样本数/批次数等。均为记录，不调整训练参数。
+验证/测试目录新增 evaluation_config.json，单独记录本次运行的设备、运行环境、划分、checkpoint绝对路径及SHA256、训练Run ID/seed/epoch、实际输入尺寸、概率图开关；config.json 保持原训练配置格式。日志分别输出 EVALUATION_START、CHECKPOINT_TRAINING_CONFIG、EVALUATION_EFFECTIVE_CONFIG。测试权重哈希需额外读取一次文件，属于溯源开销。
+如需仅查看可信的本项目权重所对应的配置，不必启动训练：
+```python
+import torch
+import json
+ckpt = torch.load("/实际路径/best.pth", map_location="cpu")
+print("epoch:", ckpt["epoch"])
+print(json.dumps(ckpt["config"], ensure_ascii=False, indent=2, default=str))
+print("best_validation:", ckpt["best_validation"])
+```
+不要加载来源不可信的 pickle checkpoint。旧权重不会被改写，也无法自动补回从前未记录的环境信息。
