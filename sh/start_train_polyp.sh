@@ -102,22 +102,6 @@ NUM_WORKERS="${NUM_WORKERS:-4}"
 # 多个独立种子，应预先确定种子列表，分别保存权重与结果，并按计划报告均值和标准差，不得在测试完成后只选择表现最好的种子。修改此变量不会改变模型拓扑，但可能显著影响训练轨迹和最终实
 # 验数值。
 SEED="${SEED:-2222}"
-# 仅按独立验证集 Dice 保留 N 个候选；同分优先较早 epoch，不在测试阶段重新筛选。
-# 该参数指定最多保留多少个由独立验证集 Dice 排名选出的候选权重，默认3。每次验证后按 Dice 从高到低排序，相同指标优先保留较早轮次，以使选择规则在训练前确定。该机制仅在
-# 当前实验新建目录中维护候选文件，不清理其他实验或历史模型结果；另有 latest 保存当前训练状态。正式测试入口要求使用 topn.json 的第一名，不允许把多个候选依次放到
-# 测试集上再选择最有利结果。较大的 N 会增加磁盘占用，尤其当前完整 checkpoint 还包含 Adam 优化器状态。TOP_N 不等价于多模型集成，也不会在推理时自动平均多
-# 个预测。
-# 动态 TopN 开关：1 表示按验证 Dice 维护动态前 N，入榜后默认完整测试；0 表示只维护验证最优 best.pth。
-# 关闭时不执行训练期间的在线测试，保留独立正式测试入口。此开关不会改变网络、损失或优化器更新。
-TOP_N_ENABLED="${TOP_N_ENABLED:-1}"
-TOP_N="${TOP_N:-3}"
-# 入榜门槛，单位是百分数而不是0~1小数。默认0.0，即不设实际门槛；例如85.0表示验证Dice至少85%。
-# 满榜后还必须严格超过当前榜尾分数，不能以测试集 Dice 决定入榜；同分不替换较早epoch。
-TOP_N_DICE_THRESHOLD="${TOP_N_DICE_THRESHOLD:-0.0}"
-# 1：每个新入榜候选对整个独立测试集执行只读推理并保存指标文件名；0：关闭在线测试，保留完全独立的最终测试。
-# 运行轨迹使用测试集时应在论文如实披露；不能依据测试结果调参或选模型，否则构成测试集信息泄漏风险。
-TOP_N_TEST_ENABLED="${TOP_N_TEST_ENABLED:-1}"
-[[ "${TOP_N_ENABLED}" =~ ^[01]$ && "${TOP_N_TEST_ENABLED}" =~ ^[01]$ && "${TOP_N}" =~ ^[1-9][0-9]*$ && "${TOP_N_DICE_THRESHOLD}" =~ ^[0-9]+([.][0-9]+)?$ ]] || { echo "Invalid TopN parameters" >&2; exit 2; }
 # 训练权重目录包含数据集、编码器、图像尺寸、batch、epoch、学习率、seed 及唯一时间戳。
 # 这是本项目新训练产物的输出根目录，默认项目根下 model_pth，与数据集和预训练权重共享目录的职责不同。程序根据数据集、编码器、输入尺寸、批大小、训练轮数、学习率、随机种子
 # 及唯一 Run ID 逐层创建新的实验目录，使不同配置和重复运行的权重不会覆盖。冒烟测试位于 SMOKE_TEST 子树，正式训练位于 Polyp 子树。训练日志仍集中在项目根
@@ -172,8 +156,7 @@ SUPERVISOR_FILE="${LOG_FILE%.log}.supervisor.pid"
 (set -o noclobber; : > "${LOG_FILE}")
 printf "[INFO] RUN_ID=%s\n" "${RUN_ID}" >> "${LOG_FILE}"
 printf '[ENV] CONDA_BASE=%s CONDA_ENV_PREFIX=%s ACTIVE=%s PYTHON=%s\n' "${CONDA_BASE}" "${CONDA_ENV_PREFIX}" "${CONDA_PREFIX:-}" "$(command -v "${PYTHON_BIN}")" >> "${LOG_FILE}"
-printf '[TOPN] enabled=%s n=%s val_dice_threshold_percent=%s online_test=%s\n' "${TOP_N_ENABLED}" "${TOP_N}" "${TOP_N_DICE_THRESHOLD}" "${TOP_N_TEST_ENABLED}" | tee -a "${LOG_FILE}"
-printf 'mode=%s dataset=%s data=%s weight=%s device=%s img=%s batch=%s epochs=%s lr=%s seed=%s workers=%s top_n=%s output=%s\n' "${MODE}" "${DATASET_NAME}" "${DATA_ROOT}" "${PRETRAINED_WEIGHT}" "${DEVICE}" "${IMG_SIZE}" "${BATCH_SIZE}" "${MAX_EPOCHS}" "${BASE_LR}" "${SEED}" "${NUM_WORKERS}" "${TOP_N}" "${OUTPUT_ROOT}" | tee -a "${LOG_FILE}"
+printf 'mode=%s dataset=%s data=%s weight=%s device=%s img=%s batch=%s epochs=%s lr=%s seed=%s workers=%s output=%s\n' "${MODE}" "${DATASET_NAME}" "${DATA_ROOT}" "${PRETRAINED_WEIGHT}" "${DEVICE}" "${IMG_SIZE}" "${BATCH_SIZE}" "${MAX_EPOCHS}" "${BASE_LR}" "${SEED}" "${NUM_WORKERS}" "${OUTPUT_ROOT}" | tee -a "${LOG_FILE}"
 # nohup 监护进程负责等待真实 Python 进程并记录退出码；关闭 SSH 后仍能继续执行（前提是服务器未主动清理会话进程）。
 # Python PID 与监护 PID 分开记录，停止任务时应向 Python PID 发送 TERM；exit_code=0 才表示程序正常退出。
 nohup env PRANET_RUN_ID="${RUN_ID}" PRANET_LAUNCH_LOG="${LOG_FILE}" bash -c '
@@ -189,7 +172,7 @@ nohup env PRANET_RUN_ID="${RUN_ID}" PRANET_LAUNCH_LOG="${LOG_FILE}" bash -c '
   mv -f -- "${status_file}.tmp" "$status_file"
   printf "[INFO] Python exit_code=%s at %s\n" "$rc" "$(date "+%F %T")"
   exit "$rc"
-' pranet-worker "${PID_FILE}" "${STATUS_FILE}" "${PYTHON_BIN}" -u run_polyp.py "${MODE}" --dataset "${DATASET_NAME}" --data-root "${DATA_ROOT}" --pretrained "${PRETRAINED_WEIGHT}" --img-size "${IMG_SIZE}" --batch-size "${BATCH_SIZE}" --epochs "${MAX_EPOCHS}" --lr "${BASE_LR}" --workers "${NUM_WORKERS}" --seed "${SEED}" --top-n "${TOP_N}" --topn-enabled "${TOP_N_ENABLED}" --topn-threshold "${TOP_N_DICE_THRESHOLD}" --topn-test-enabled "${TOP_N_TEST_ENABLED}" --output-root "${OUTPUT_ROOT}" --device "${DEVICE}" "${EXTRA[@]}" \
+' pranet-worker "${PID_FILE}" "${STATUS_FILE}" "${PYTHON_BIN}" -u run_polyp.py "${MODE}" --dataset "${DATASET_NAME}" --data-root "${DATA_ROOT}" --pretrained "${PRETRAINED_WEIGHT}" --img-size "${IMG_SIZE}" --batch-size "${BATCH_SIZE}" --epochs "${MAX_EPOCHS}" --lr "${BASE_LR}" --workers "${NUM_WORKERS}" --seed "${SEED}" --output-root "${OUTPUT_ROOT}" --device "${DEVICE}" "${EXTRA[@]}" \
   >> "${LOG_FILE}" 2>&1 < /dev/null &
 # $!读取最近一次后台启动的nohup监护进程PID。真实Python在监护Shell内另行启动并写入PID_FILE，因此不能将两个编号混用。启动器短暂等待PID握手后返
 # 回，不阻塞到训练完成。
