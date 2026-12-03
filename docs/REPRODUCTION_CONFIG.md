@@ -27,3 +27,5 @@ PraNet V1 为二维二分类息肉分割模型，不扩展 Synapse、ACDC 或其
 队列安全补充：同一 Linux 主机、用户及 GPU 编号的 PraNet 队列使用 flock 排他锁；第二个队列不启动训练。退出码缺失或不一致视为调度故障，即使 CONTINUE_ON_ERROR=1 也停止。锁不影响单次入口及其他模型；不是全局 GPU 资源管理。
 
 允许队列重复 seed，保留输入顺序与每次运行；task_index 区分每个任务，独立 Run ID 区分权重，测试与对应训练 checkpoint 绑定。
+
+每个队列任务启动时读取服务器本地秒级时间戳，日志按 stage_seed_SEED_YYYYMMDD_HHMMSS.log 命名；同秒实际冲突才追加后缀。task_index 仅用于内部关联，模型权重路径不变。
