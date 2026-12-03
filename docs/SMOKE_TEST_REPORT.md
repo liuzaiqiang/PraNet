@@ -31,3 +31,9 @@
 - PASS：两个通用启动器去除注释后的命令内容在临时目录用模拟解释器运行，正常退出0、异常退出7分别检查日志、Run ID、PID文件及真实退出码文件；四组通过。此为启动器模拟，不是真实Python/PraNet前后向。实际完整仓库未克隆，本地 DNS 无法解析 github.com，真实服务器 Conda、GPU、权重及数据不可访问。
 - NOT RUN：完整仓库 compileall、真实安装、合成模型训练及真实数据 smoke、显存与测试验收。新增 install_pranet.sh 会在服务器执行这些合成检查；不能将新增测试代码或上述模拟测试视为正式训练通过。
 - 注释仍未达到全工程每个物理行至少200汉字。
+
+## 本次 TopN 补充测试
+- PASS（本地实际执行）：utils/topn.py 与 tests/test_topn.py 复制到临时目录后用 git hash-object 核对远程 blob（3765cbc169b4f03bb7aa80bc11fc473a2a2c33f8、513e0245f3c34b94b9901353962905e8e0854e52），3项 unittest 通过；另外300轮文件淘汰模拟实际35次入榜、保留7份候选、manifest与文件一致。
+- PASS（本地 CPU 合成模拟）：复制 run_polyp.py 的 state_fingerprint/evaluate_readonly 原函数，使用替代 evaluator 和 Conv2d+BatchNorm2d 小网络实际前向3个样本；参数、BN缓冲、梯度、Adam状态与随机数状态不变；故意改变BN缓冲会抛 RuntimeError。
+- NOT RUN：完整 PraNet evaluate 与真实数据、GPU、Conda 环境安装及所有新 Shell 实际启动。已新增完整评价回归测试，目标机安装器将执行 tests/test_*.py。当前本地缺少 MedPy，不能将 CPU 模拟视为完整分割测试或正式实验验收。
+- Synapse：当前 PraNet V1 无 Synapse 训练入口，显式拒绝该数据集；对 EMCAD 参考分支仅静态阅读其 eval/no_grad 路径，并未修改或执行真实12病例。
