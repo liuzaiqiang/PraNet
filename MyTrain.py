@@ -5,6 +5,7 @@ from pathlib import Path
 import argparse
 from datetime import datetime
 import random
+import json
 import uuid
 import numpy as np
 from lib.project_paths import DEFAULT_AUTHOR_TRAIN, DEFAULT_RES2NET, PROJECT_ROOT
@@ -102,8 +103,9 @@ if __name__ == '__main__':
     np.random.seed(opt.seed)
     torch.manual_seed(opt.seed)
     torch.cuda.manual_seed_all(opt.seed)
-    opt.run_dir = experiment_path(opt.output_root, 'AuthorPolyp', opt.train_save, 'res2net50', opt.trainsize, opt.batchsize, opt.epoch, opt.lr, opt.seed, datetime.now().strftime('%Y%m%d%H%M%S')+'_'+uuid.uuid4().hex[:8])
+    opt.run_dir = experiment_path(opt.output_root, 'AuthorPolyp', Path(opt.train_path).resolve().name, 'res2net50', opt.trainsize, opt.batchsize, opt.epoch, opt.lr, opt.seed, datetime.now().strftime('%Y%m%d%H%M%S')+'_'+uuid.uuid4().hex[:8])
     opt.run_dir.mkdir(parents=True, exist_ok=False)
+    (opt.run_dir/'config.json').write_text(json.dumps(vars(opt), default=str, indent=2, ensure_ascii=False), encoding='utf-8')
     print('Author protocol output:', opt.run_dir)
 
     # ---- build models ----
