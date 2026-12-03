@@ -43,3 +43,5 @@ PraNet V1 为二维二分类息肉分割模型，不扩展 Synapse、ACDC 或其
     CONDA_BASE=/root/miniconda3 CONDA_ENV_PREFIX=/root/miniconda3/envs/pranet bash sh/start_train_colondb.sh
     CONDA_BASE=/root/miniconda3 CONDA_ENV_PREFIX=/root/miniconda3/envs/pranet bash sh/install_pranet.sh
 所有启动器仍为后台执行。
+
+新增串行多种子队列：sh/run_seed_queue.sh、utils/seed_queue.py、tests/test_seed_queue.py；训练/测试通用启动器仅增加队列内部等待监护进程并核对退出码的分支。普通单次 nohup、模型、损失、训练参数、数据路径、best.pth 协议均不变。默认只训练，显式 train_test 时全部训练完成后测试。EMCAD 参考分支只读。
