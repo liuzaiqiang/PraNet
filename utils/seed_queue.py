@@ -83,6 +83,18 @@ def stop_group(process):
             break
     process.wait()
 
+def open_task_log(queue_dir, stage, seed, timestamp):
+    """按秒级启动时间命名；极少数同秒启动时才增加后缀，绝不覆盖日志。"""
+    stem = f"{stage}_seed_{seed}_{timestamp}"
+    suffix = 0
+    while True:
+        name = stem if suffix == 0 else f"{stem}_{suffix}"
+        path = queue_dir / (name + ".log")
+        try:
+            return path, path.open("x", encoding="utf-8")
+        except FileExistsError:
+            suffix += 1
+
 def launch(stage, seed, dataset, queue_dir, lock_fd, task_index, checkpoint=None):
     """启动单次入口并等待真实监护子进程；不通过文件名猜测下一阶段权重。"""
     if STOP_SIGNAL:
@@ -96,10 +108,11 @@ def launch(stage, seed, dataset, queue_dir, lock_fd, task_index, checkpoint=None
     else:
         env.pop("CKPT", None)
     launcher = PROJECT / "sh" / ("start_train_polyp.sh" if stage == "train" else "start_test_polyp.sh")
-    # 使用队列位置而非 seed 作为任务身份；重复 seed 不会覆盖日志。
-    launch_log = queue_dir / f"{stage}_task_{task_index:03d}_seed_{seed}.log"
-    log(f"[START] {stage} task={task_index} seed={seed} launcher_log={launch_log}")
-    with launch_log.open("x", encoding="utf-8") as stream:
+    # 在每个任务实际启动时获取本机时间，而不是整个队列共用一个时间戳。
+    timestamp = time.strftime("%Y%m%d_%H%M%S")
+    launch_log, stream = open_task_log(queue_dir, stage, seed, timestamp)
+    with stream:
+        log(f"[START] {stage} task={task_index} seed={seed} launcher_log={launch_log}")
         process = subprocess.Popen(["bash", str(launcher)], cwd=str(PROJECT), env=env,
                                    stdout=stream, stderr=subprocess.STDOUT, start_new_session=True,
                                    pass_fds=(lock_fd,))
@@ -121,7 +134,7 @@ def launch(stage, seed, dataset, queue_dir, lock_fd, task_index, checkpoint=None
             raise RuntimeError("Launcher left processes behind; refusing to advance queue")
     if STOP_SIGNAL:
         raise InterruptedError("Queue cancelled")
-    result = {"stage": stage, "task_index": task_index, "seed": seed, "exit_code": status, "launcher_log": str(launch_log)}
+    result = {"stage": stage, "task_index": task_index, "seed": seed, "started_at": timestamp, "exit_code": status, "launcher_log": str(launch_log)}
     # 单次启动器输出明确的日志和退出码路径；任何缺失或冲突都不被视为任务成功。
     fields = {}
     for line in launch_log.read_text(encoding="utf-8", errors="replace").splitlines():
