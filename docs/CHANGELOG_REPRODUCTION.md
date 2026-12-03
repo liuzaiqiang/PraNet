@@ -47,3 +47,5 @@ PraNet V1 为二维二分类息肉分割模型，不扩展 Synapse、ACDC 或其
 新增串行多种子队列：sh/run_seed_queue.sh、utils/seed_queue.py、tests/test_seed_queue.py；训练/测试通用启动器仅增加队列内部等待监护进程并核对退出码的分支。普通单次 nohup、模型、损失、训练参数、数据路径、best.pth 协议均不变。默认只训练，显式 train_test 时全部训练完成后测试。EMCAD 参考分支只读。
 
 队列复核补充：新增 utils/queue_lock.py，同一主机/用户/GPU 编号的 PraNet 队列互斥，锁 FD 传入后台启动器，避免控制器意外退出时提前释放；退出状态不一致时不继续。补充重复队列与单次快速返回集成测试。没有修改模型、训练参数、单次入口或 Synapse-only TopN 约束。
+
+取消队列种子去重检查；任务以 task_index 标识，日志加入任务序号，重复 seed 的训练/测试仍独立，新增重复种子回归测试。模型、超参数、单次启动器及 GPU 队列锁不变。
