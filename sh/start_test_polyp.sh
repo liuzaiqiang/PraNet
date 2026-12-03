@@ -35,6 +35,63 @@ case "${SPLIT}" in val|test) ;; *) exit 2;; esac
 SAVE_PROBABILITY="${SAVE_PROBABILITY:-0}"
 EXTRA=()
 case "${SAVE_PROBABILITY}" in 1) EXTRA+=(--save-probability);; 0) ;; *) exit 2;; esac
-printf 'split=%s checkpoint=%s dataset=%s data=%s device=%s save_probability=%s\n' "${SPLIT}" "${CKPT}" "${DATASET_NAME}" "${DATA_ROOT}" "${DEVICE}" "${SAVE_PROBABILITY}"
-# 测试输出独立存放于 checkpoint 同级 test_results 下，每次生成唯一目录，避免覆盖既有预测。
-exec "${PYTHON_BIN}" -u run_polyp.py "${SPLIT}" --dataset "${DATASET_NAME}" --data-root "${DATA_ROOT}" --checkpoint "${CKPT}" --device "${DEVICE}" "${EXTRA[@]}"
+# 校验数据集名与测试目录；训练配置、数据指纹及 rank1 权重检查由 Python 入口执行。
+[[ "${DATASET_NAME}" =~ ^[A-Za-z0-9_-]+$ ]] || { echo "Invalid DATASET_NAME" >&2; exit 2; }
+for kind in images masks; do
+  [[ -d "${DATA_ROOT}/${DATASET_NAME}/${SPLIT}/${kind}" ]] || { echo "Missing directory: ${DATA_ROOT}/${DATASET_NAME}/${SPLIT}/${kind}" >&2; exit 2; }
+done
+# 统一绝对 checkpoint 路径，使测试日志与实际权重保持同一实验目录。
+CKPT="$(realpath -- "${CKPT}")"
+RUN_ID="$(date +%Y%m%d%H%M%S)_$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n')"
+RUN_DIR="$(dirname "${CKPT}")/test_results/${SPLIT}_${RUN_ID}"
+mkdir -p "$(dirname "${RUN_DIR}")"
+# 原子创建测试目录，既捕获初始化错误，也防止误覆盖已经存在的测试结果。
+mkdir "${RUN_DIR}"
+LOG_FILE="${RUN_DIR}/test.log"
+PID_FILE="${RUN_DIR}/python.pid"
+STATUS_FILE="${RUN_DIR}/exit_code"
+SUPERVISOR_FILE="${RUN_DIR}/supervisor.pid"
+(set -o noclobber; : > "${LOG_FILE}")
+printf "[INFO] RUN_ID=%s\n" "${RUN_ID}" >> "${LOG_FILE}"
+printf 'split=%s checkpoint=%s dataset=%s data=%s device=%s save_probability=%s\n' "${SPLIT}" "${CKPT}" "${DATASET_NAME}" "${DATA_ROOT}" "${DEVICE}" "${SAVE_PROBABILITY}" | tee -a "${LOG_FILE}"
+# nohup 监护进程负责等待真实 Python 进程并记录退出码；关闭 SSH 后仍能继续执行（前提是服务器未主动清理会话进程）。
+# Python PID 与监护 PID 分开记录，停止任务时应向 Python PID 发送 TERM；exit_code=0 才表示程序正常退出。
+nohup env PRANET_RUN_ID="${RUN_ID}" PRANET_LAUNCH_LOG="${LOG_FILE}" bash -c '
+  pid_file=$1; status_file=$2; shift 2
+  "$@" &
+  child=$!
+  printf "%s\n" "$child" > "${pid_file}.tmp"
+  mv -f -- "${pid_file}.tmp" "$pid_file"
+  # wait 返回真实 Python 的退出码；不启用 errexit，保证失败时也能写状态文件。
+  wait "$child"
+  rc=$?
+  printf "%s\n" "$rc" > "${status_file}.tmp"
+  mv -f -- "${status_file}.tmp" "$status_file"
+  printf "[INFO] Python exit_code=%s at %s\n" "$rc" "$(date "+%F %T")"
+  exit "$rc"
+' pranet-worker "${PID_FILE}" "${STATUS_FILE}" "${PYTHON_BIN}" -u run_polyp.py "${SPLIT}" --dataset "${DATASET_NAME}" --data-root "${DATA_ROOT}" --checkpoint "${CKPT}" --device "${DEVICE}" "${EXTRA[@]}" \
+  >> "${LOG_FILE}" 2>&1 < /dev/null &
+SUPERVISOR_PID=$!
+printf "%s\n" "${SUPERVISOR_PID}" > "${SUPERVISOR_FILE}"
+# 等待短暂的 PID 握手，而不是等待训练完成；启动成功不代表训练或测试已经通过。
+for ((i=0; i<100; i++)); do
+  [[ -s "${PID_FILE}" || -s "${STATUS_FILE}" ]] && break
+  kill -0 "${SUPERVISOR_PID}" 2>/dev/null || break
+  sleep 0.05
+done
+echo "[INFO] RUN_ID=${RUN_ID}"
+echo "[INFO] LOG_FILE=${LOG_FILE}"
+echo "[INFO] PID_FILE=${PID_FILE}"
+echo "[INFO] SUPERVISOR_PID=${SUPERVISOR_PID}"
+echo "[INFO] EXIT_CODE_FILE=${STATUS_FILE}"
+if [[ -s "${PID_FILE}" ]]; then echo "[INFO] PID=$(cat "${PID_FILE}")"; fi
+if [[ -s "${STATUS_FILE}" ]]; then
+  rc=$(cat "${STATUS_FILE}")
+  echo "[INFO] Process already exited: ${rc}"
+  exit "${rc}"
+fi
+if [[ ! -s "${PID_FILE}" ]] || ! kill -0 "$(cat "${PID_FILE}")" 2>/dev/null; then
+  echo "[ERROR] Background Python startup not confirmed; inspect ${LOG_FILE}" >&2
+  exit 1
+fi
+echo "[INFO] Background process started; follow: tail -f \"${LOG_FILE}\""
