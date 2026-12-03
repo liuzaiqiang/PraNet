@@ -115,6 +115,24 @@ class SeedQueueIntegration(unittest.TestCase):
         self.assertEqual(len(summary["tasks"]),6)
         self.assertEqual(len({t["checkpoint"] for t in summary["tasks"] if t["stage"]=="train"}),3)
 
+    def test_repeated_seed_runs_and_tests_are_distinct(self):
+        folder=self.start(2222,2222,3407,2222,QUEUE_MODE="train_test")
+        code,summary=self.finish(folder)
+        self.assertEqual(code,0,(folder/"queue.log").read_text())
+        self.assertEqual(summary["seeds"],[2222,2222,3407,2222])
+        trains=[t for t in summary["tasks"] if t["stage"]=="train"]
+        tests=[t for t in summary["tasks"] if t["stage"]=="test"]
+        self.assertEqual([t["task_index"] for t in trains],[1,2,3,4])
+        self.assertEqual([t["task_index"] for t in tests],[1,2,3,4])
+        self.assertEqual(len({t["checkpoint"] for t in trains}),4)
+        self.assertEqual(len({t["launcher_log"] for t in summary["tasks"]}),8)
+        for train,test in zip(trains,tests):
+            self.assertEqual(Path(test["test_dir"]).parents[1],Path(train["checkpoint"]).parent)
+            self.assertTrue(Path(train["launcher_log"]).is_file())
+            self.assertTrue(Path(test["launcher_log"]).is_file())
+        expected=[f"{event}:{stage}:{seed}" for stage in ("train","test") for seed in (2222,2222,3407,2222) for event in ("start","end")]
+        self.assertEqual(self.events.read_text().splitlines(),expected)
+
     def test_failure_stops(self):
         folder=self.start(1,2,3,MOCK_FAIL_SEED="2")
         code,summary=self.finish(folder)
@@ -175,7 +193,7 @@ class SeedQueueIntegration(unittest.TestCase):
                 checkpoint=Path(run_line.split(": ",1)[1])/"best.pth"
 
     def test_invalid_seeds(self):
-        for values in (("1","1"),("4294967296",),("-1",)):
+        for values in (("4294967296",),("-1",),("abc",)):
             result=subprocess.run(["bash",str(self.root/"sh/run_seed_queue.sh"),"polyp",*values],
                                   cwd=self.root,env=self.env,capture_output=True,text=True,timeout=10)
             self.assertNotEqual(result.returncode,0)
