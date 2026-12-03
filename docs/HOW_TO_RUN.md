@@ -122,3 +122,6 @@ print(json.dumps(ckpt["config"], ensure_ascii=False, indent=2, default=str))
 print("best_validation:", ckpt["best_validation"])
 ```
 不要加载来源不可信的 pickle checkpoint。旧权重不会被改写，也无法自动补回从前未记录的环境信息。
+
+## 文件加载状态日志
+统一训练、验证、测试入口记录 [LOAD_START]、[LOAD_SUCCESS]、[LOAD_FAILED] 和必要的 [LOAD_SKIP]。预训练权重只有 torch.load 与 load_state_dict(strict=True) 均成功后才报告 encoder_pretrained 成功；SHA256 单独标明只是文件哈希，不代表模型加载完成。正式评估分别记录 checkpoint_deserialize、best_validation_metadata 校验和 segmentation_checkpoint 严格加载成功，明确跳过不需要的 ImageNet 初始化。冒烟重载同样记录。每次实验首次预检逐样本记录实际解码及校验成功（图像和掩膜路径在同一条样本记录），并记录各划分总数；之后 DataLoader 多轮读取成功不刷屏，解码失败仍输出路径、异常类型和原因。成功提示按进程/角色/文件去重，不缓存文件、不改变加载内容，失败原样抛出。Shell 启动阶段发现缺失权重或数据目录时也将失败写入日志；测试权重缺失且无法创建对应目录时写项目根 logs/test_load_failed_*.log。原作者历史直接调用入口的权重成功提示输出至 stdout；使用 nohup 重定向可持久化。Jittor/MATLAB 历史入口本次未修改。
