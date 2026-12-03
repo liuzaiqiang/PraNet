@@ -8,7 +8,7 @@ from PIL import Image
 import torch
 
 from lib.PraNet_Res2Net import PraNet
-from run_polyp import Polyp, preflight, structure_loss, check_heads, metrics, export
+from run_polyp import Polyp, preflight, structure_loss, check_heads, metrics, export, evaluate_readonly, state_fingerprint
 from lib.project_paths import PROJECT_ROOT, SHARED_ROOT, DEFAULT_POLYP_ROOT, DEFAULT_RES2NET
 from lib.experiment_paths import experiment_path
 
@@ -54,6 +54,54 @@ class TestPraNet(unittest.TestCase):
                 restored.load_state_dict(torch.load(path,map_location="cpu"),strict=True)
                 restored.eval()
                 torch.testing.assert_close(restored(x)[3],expected)
+
+    def test_readonly_full_test_no_parameter_or_bn_change(self):
+        class TinyModel(torch.nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.conv=torch.nn.Conv2d(3,1,1)
+                self.bn=torch.nn.BatchNorm2d(1)
+            def forward(self,x):
+                assert not torch.is_grad_enabled()
+                assert not self.training
+                z=self.bn(self.conv(x))
+                return z,z,z,z
+
+        class TinyTest:
+            split="test"
+            size=8
+            def __len__(self):
+                return 3
+            def __getitem__(self,i):
+                x=torch.zeros(3,8,8)
+                x[:,2:6,2:6]=i+1
+                gt=np.zeros((8,8),dtype=np.uint8)
+                gt[2:6,2:6]=1
+                return x,gt,np.zeros((8,8,3),dtype=np.uint8),str(i)
+        model=TinyModel().train()
+        optimizer=torch.optim.Adam(model.parameters(),lr=1e-4)
+        optimizer.zero_grad()
+        # 预先创建非空梯度和 Adam 状态，再验证评估不更新任何训练状态。
+        model.bn(model.conv(torch.randn(2,3,8,8))).square().mean().backward()
+        optimizer.step()
+        before=state_fingerprint(model)
+        grads=[p.grad.clone() for p in model.parameters()]
+        import copy
+        state=copy.deepcopy(optimizer.state_dict())
+        rng=torch.get_rng_state().clone()
+        rows,stats=evaluate_readonly(model,TinyTest(),torch.device("cpu"))
+        self.assertEqual(len(rows),3)
+        self.assertEqual(stats["dice"]["defined"],3)
+        self.assertEqual(before,state_fingerprint(model))
+        self.assertTrue(torch.equal(rng,torch.get_rng_state()))
+        for p,g in zip(model.parameters(),grads):
+            self.assertTrue(torch.equal(p.grad,g))
+        after=optimizer.state_dict()
+        self.assertEqual(state["param_groups"],after["param_groups"])
+        for key,items in state["state"].items():
+            for name,value in items.items():
+                other=after["state"][key][name]
+                self.assertTrue(torch.equal(value,other) if torch.is_tensor(value) else value==other)
 
     def test_metrics_and_exports(self):
         empty=np.zeros((8,9),dtype=np.uint8)
