@@ -55,3 +55,6 @@
 
 ## 启动参数与权重溯源补充测试
 本地实际复制 runtime_metadata、log_config 两个远程函数（字符数2580，FNV-1a f623dead 一致）执行 CPU 测试：Git 已跟踪变更状态、依赖版本、环境变量白名单、Python/NumPy/Torch RNG 未变化、Adam 配置 JSON 序列化及模拟 checkpoint 保存/重载、完整 manifest 保留而日志只打印数量，全部通过。未执行完整 PraNet 训练/测试、真实 Conda/GPU、最新 Shell 集成套件；不宣称真实服务器验收。
+
+## 文件加载状态测试
+本地实际执行与远程 lib/load_logging.py Blob 3a4ffde34153b4bb27ff3235a8172c71bf8a6798 完全一致的 CPU 文件测试，使用真实 torch.nn.Linear state_dict：严格加载成功、同文件重复加载仅首次成功提示、严格形状不匹配失败、缺失文件失败、损坏权重失败、高频读取成功静默且失败仍打印，均通过。新增 tests/test_load_logging.py 供完整仓库回归。未执行新版完整 PraNet、真实数据集、GPU 或 Shell 集成测试。
