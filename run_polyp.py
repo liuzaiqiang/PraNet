@@ -29,6 +29,7 @@ from utils.utils import CalParams
 
 from lib.project_paths import PROJECT_ROOT as PROJECT, DEFAULT_POLYP_ROOT as DATA_ROOT, DEFAULT_RES2NET as WEIGHT
 from lib.experiment_paths import experiment_path
+from lib.load_logging import load_event, emit_load
 EXTENSIONS = {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp"}
 SCALES = (0.75, 1.0, 1.25)
 RESAMPLE = getattr(Image, "Resampling", Image)
@@ -151,12 +152,14 @@ class Polyp(Dataset):
         key,ip,mp = self.items[i]
         # 使用Pillow上下文管理器读取RGB图像，随后复制数组，使后续张量处理不依赖已关闭的文件句柄。convert RGB明确将输入转换为三个颜色通道，避免OpenCV默认B
         # GR与ImageNet均值方差顺序不一致。原始图像尺寸用于标签校验及评价结果空间恢复。
-        with Image.open(ip) as im:
-            rgb = np.asarray(im.convert("RGB")).copy()
+        with load_event("image_decode", ip, report=False):
+            with Image.open(ip) as im:
+                rgb = np.asarray(im.convert("RGB")).copy()
         # 读取真实标签而不把它当普通彩色图像进行ImageNet归一化。原始数组用于检测非法类别值和多通道不一致；如果先无条件转换或阈值化，可能掩盖数据准备错误。上下文管理器确保读
         # 完及时关闭资源，适合长期运行的训练和批量测试。
-        with Image.open(mp) as im:
-            raw = np.asarray(im).copy()
+        with load_event("mask_decode", mp, report=False):
+            with Image.open(mp) as im:
+                raw = np.asarray(im).copy()
         if raw.ndim == 3:
             if raw.shape[2] != 3 or not np.array_equal(raw[:,:,0],raw[:,:,1]) or not np.array_equal(raw[:,:,0],raw[:,:,2]):
                 raise ValueError(f"Mask is not grayscale binary: {mp}")
@@ -195,10 +198,13 @@ def preflight(root,size):
     manifests, seen_ids, seen_hash = {}, {}, {}
     for split in ("train","val","test"):
         ds = Polyp(root,split,size)
-        rows = ds.manifest()
+        with load_event("dataset_manifest", root/split, detail=f"samples={len(ds)}; SHA256"):
+            rows = ds.manifest()
         # 提前解码所有样本，检查真实尺寸、标签范围及损坏文件；不执行测试模型推理。
-        for i in range(len(ds)):
-            ds[i]
+        for i, (key, ip, mp) in enumerate(ds.items):
+            # 主进程预检已实际解码、缩放并校验标签；后续 worker/epoch 不再重复打印成功。
+            with load_event("dataset_sample", ip, detail=f"split={split} id={key} mask={mp.resolve()}"):
+                ds[i]
         for row in rows:
             k,h = row["id"],row["image_sha256"]
             if k in seen_ids and seen_ids[k] != split:
@@ -207,6 +213,7 @@ def preflight(root,size):
                 raise ValueError(f"Exact image leakage: {k}")
             seen_ids[k],seen_hash[h] = split,split
         manifests[split] = rows
+        emit_load(f"[LOAD_SUCCESS] role=dataset_split path={root/split} samples={len(rows)} images_and_masks_verified=True")
     return manifests
 
 
@@ -445,6 +452,7 @@ def main():
     print("[START] "+json.dumps({"run_id":runid,"arguments":vars(a)},ensure_ascii=False,default=str),flush=True)
     if a.mode in ("val","test"):
         if a.checkpoint is None or not a.checkpoint.is_file():
+            emit_load(f"[LOAD_FAILED] role=segmentation_checkpoint path={a.checkpoint} error=FileNotFoundError", error=True)
             raise FileNotFoundError("Provide an existing --checkpoint")
         folder=a.checkpoint.resolve().parent/"test_results"/(a.mode+"_"+runid)
         # 后台启动器已原子创建本次测试目录并打开 test.log；严禁复用其他历史目录。
@@ -462,7 +470,8 @@ def main():
                      "save_probability":a.save_probability,"runtime":runtime_metadata(device)}
         json_write(folder/"evaluation_config.json",eval_config)
         log_config("EVALUATION_START",eval_config)
-        ck=torch.load(a.checkpoint,map_location="cpu")
+        with load_event("checkpoint_deserialize", a.checkpoint, detail="map_location=cpu"):
+            ck=torch.load(a.checkpoint,map_location="cpu")
         config=ck["config"]
         if config["dataset"]!=a.dataset:
             raise ValueError("Dataset differs from checkpoint; this entry supports internal split only")
@@ -484,13 +493,15 @@ def main():
         if a.mode=="test":
             # 正式测试只接受独立验证集选定的 best.pth；不依据测试结果筛选权重。
             best_path=a.checkpoint.resolve().parent/"best_validation.json"
-            best=json.loads(best_path.read_text(encoding="utf-8"))
-            if a.checkpoint.name!="best.pth" or ck["epoch"]!=best["epoch"] or ck.get("best_validation")!=best:
-                raise ValueError("Formal test requires the validation-selected best.pth and matching best_validation.json")
+            with load_event("best_validation_metadata", best_path, detail="checkpoint identity checked"):
+                best=json.loads(best_path.read_text(encoding="utf-8"))
+                if a.checkpoint.name!="best.pth" or ck["epoch"]!=best["epoch"] or ck.get("best_validation")!=best:
+                    raise ValueError("Formal test requires the validation-selected best.pth and matching best_validation.json")
         model=PraNet(pretrained=False)
         # 将完整分割checkpoint载入同结构PraNet，要求所有参数键、缓冲区及形状正确匹配。此时编码器和解码器均已在训练中保存，不能再读取ImageNet文件覆盖其中部分
         # 参数。严格加载可捕获模型变体或版本错误，但还需要在相同输入与eval状态下比较预测一致性。
-        model.load_state_dict(ck["model"],strict=True)
+        with load_event("segmentation_checkpoint", a.checkpoint, detail=f"strict=True epoch={ck['epoch']}"):
+            model.load_state_dict(ck["model"],strict=True)
         model.to(device)
         logging.info("checkpoint=%s epoch=%s; dataset manifest verified",a.checkpoint,ck["epoch"])
         ds=Polyp(root,a.mode,size)
@@ -508,6 +519,7 @@ def main():
     torch.backends.cudnn.deterministic=True
     torch.backends.cudnn.benchmark=False
     if not a.pretrained.is_file():
+        emit_load(f"[LOAD_FAILED] role=encoder_pretrained path={a.pretrained.resolve()} error=FileNotFoundError", error=True)
         raise FileNotFoundError(a.pretrained)
     config=vars(a).copy()
     config.update(run_id=runid,launcher_log=launch_log,
@@ -543,7 +555,9 @@ def main():
     log_config("TRAIN_START",config)
     logging.info("output=%s; starting data and pretrained weight preflight",folder)
     manifests=preflight(root,a.img_size)
-    config.update(manifest=manifests,weight_sha256=sha(a.pretrained),data_preflight_completed=True)
+    with load_event("pretrained_file_sha256", a.pretrained, detail="file hash only; not model loading"):
+        weight_digest=sha(a.pretrained)
+    config.update(manifest=manifests,weight_sha256=weight_digest,data_preflight_completed=True)
     json_write(folder/"config.json",config)
     logging.info("preflight completed; train/val/test counts=%s pretrained_sha256=%s",
                  {k:len(v) for k,v in manifests.items()},config["weight_sha256"])
@@ -681,9 +695,11 @@ def main():
             model.to("cpu")
             if device.type=="cuda":
                 torch.cuda.empty_cache()
-            loaded=torch.load(folder/"latest.pth",map_location="cpu")
+            with load_event("smoke_checkpoint_deserialize", folder/"latest.pth"):
+                loaded=torch.load(folder/"latest.pth",map_location="cpu")
             restored=PraNet(pretrained=False)
-            restored.load_state_dict(loaded["model"],strict=True)
+            with load_event("smoke_checkpoint_reload", folder/"latest.pth", detail="strict=True"):
+                restored.load_state_dict(loaded["model"],strict=True)
             restored.to(device).eval()
             after=restored(x)[3].cpu()
             # 比较保存和严格重载前后相同输入、相同eval模式下的最终预测logits，在框架定义的合理数值容差内要求一致。若失败应定位网络结构、BN缓冲区、权重格式、随机行为或设备精
