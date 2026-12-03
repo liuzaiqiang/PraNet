@@ -25,3 +25,5 @@ PraNet V1 为二维二分类息肉分割模型，不扩展 Synapse、ACDC 或其
 多种子：使用 sh/run_seed_queue.sh polyp 2222 3407 5678，默认只训练，QUEUE_MODE=train_test 可在所有训练结束后依次测试各自 best.pth。其他参数沿用单次启动器，失败默认停止。每个种子独立初始化，原数据划分及验证最优选择保持不变；不扩展 Synapse/ACDC、不添加 TopN。详情见 HOW_TO_RUN.md。
 
 队列安全补充：同一 Linux 主机、用户及 GPU 编号的 PraNet 队列使用 flock 排他锁；第二个队列不启动训练。退出码缺失或不一致视为调度故障，即使 CONTINUE_ON_ERROR=1 也停止。锁不影响单次入口及其他模型；不是全局 GPU 资源管理。
+
+允许队列重复 seed，保留输入顺序与每次运行；task_index 区分每个任务，独立 Run ID 区分权重，测试与对应训练 checkpoint 绑定。
