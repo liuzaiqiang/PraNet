@@ -118,6 +118,9 @@ def preflight(root,size):
     for split in ("train","val","test"):
         ds = Polyp(root,split,size)
         rows = ds.manifest()
+        # 提前解码所有样本，检查真实尺寸、标签范围及损坏文件；不执行测试模型推理。
+        for i in range(len(ds)):
+            ds[i]
         for row in rows:
             k,h = row["id"],row["image_sha256"]
             if k in seen_ids and seen_ids[k] != split:
@@ -221,6 +224,10 @@ def evaluate(model,ds,device,limit=0,folder=None,save_prob=False):
         prob=(prob-prob.min())/(prob.max()-prob.min()+1e-8)
         pred=(prob>=.5).astype(np.uint8)
         row={"id":key,**metrics(pred,gt,prob),"forward_seconds":elapsed}
+        if ds.split=="val":
+            target=np.asarray(Image.fromarray(gt*255).resize((ds.size,ds.size),RESAMPLE.BILINEAR),dtype=np.float32)/255
+            target=torch.from_numpy(target[None,None].copy()).to(device)
+            row["val_loss"]=float(sum(structure_loss(z,target) for z in outputs).item())
         rows.append(row)
         if folder is not None:
             export(folder/"predictions"/key,rgb,gt,pred,prob,save_prob)
@@ -289,6 +296,11 @@ def main():
         actual=preflight(root,size)
         if actual!=config["manifest"]:
             raise ValueError("Current data manifest differs from training checkpoint")
+        if a.mode=="test":
+            ranking_path=a.checkpoint.resolve().parent/"topn.json"
+            ranking=json.loads(ranking_path.read_text(encoding="utf-8"))
+            if not ranking or a.checkpoint.name!=ranking[0]["file"] or ck["epoch"]!=ranking[0]["epoch"]:
+                raise ValueError("Formal test requires validation-selected rank-1 checkpoint from topn.json")
         model=PraNet(pretrained=False)
         model.load_state_dict(ck["model"],strict=True)
         model.to(device)
@@ -335,9 +347,11 @@ def main():
     trainable=sum(p.numel() for p in model.parameters() if p.requires_grad)
     json_write(folder/"complexity.json",{"registered_params":total,"trainable_params":trainable,"frozen_params":total-trainable})
     if a.profile:
+        from contextlib import redirect_stdout
         model.eval()
         # 调用作者原有 CalParams；仅统计模型前向，不把 MACs 擅自乘二。
-        CalParams(model,torch.randn(1,3,a.img_size,a.img_size,device=device))
+        with (folder/"author_complexity.txt").open("w",encoding="utf-8") as stream, redirect_stdout(stream), torch.no_grad():
+            CalParams(model,torch.randn(1,3,a.img_size,a.img_size,device=device))
     optimizer=torch.optim.Adam(model.parameters(),lr=a.lr)
     train=DataLoader(Polyp(root,"train",a.img_size),batch_size=a.batch_size,shuffle=True,num_workers=a.workers,pin_memory=device.type=="cuda")
     val=Polyp(root,"val",a.img_size)
@@ -349,6 +363,7 @@ def main():
         if device.type=="cuda":
             torch.cuda.reset_peak_memory_stats(device)
         loss_sum=0.
+        train_dice=[]
         steps=0
         for batch,(images,targets) in enumerate(train,1):
             images,targets=images.to(device),targets.to(device)
@@ -359,6 +374,9 @@ def main():
                     x=F.interpolate(x,size=(size,size),mode="bilinear",align_corners=True)
                     y=F.interpolate(y,size=(size,size),mode="bilinear",align_corners=True)
                 optimizer.zero_grad(set_to_none=True)
+                # 首次更新核对关键预测头真实参与梯度计算且参数确实变化。
+                key_params=[model.agg1.conv5.weight,model.ra4_conv5.conv.weight,model.ra3_conv4.conv.weight,model.ra2_conv4.conv.weight]
+                before=[p.detach().clone() for p in key_params] if epoch==1 and steps==0 else None
                 out=model(x)
                 check_heads(out,x)
                 losses=[structure_loss(z,y) for z in out]
@@ -372,7 +390,20 @@ def main():
                         if not torch.isfinite(p.grad).all():
                             raise FloatingPointError("Non-finite gradient")
                         p.grad.clamp_(-.5,.5)
+                if before is not None and any(p.grad is None for p in key_params):
+                    raise RuntimeError("A supervised prediction head received no gradient")
                 optimizer.step()
+                if before is not None:
+                    if not any(not torch.equal(old,p.detach()) for old,p in zip(before,key_params)):
+                        raise RuntimeError("No supervised head parameter changed after optimizer step")
+                    logging.info("First optimizer update: four heads received gradients; at least one changed")
+                if rate==1.0:
+                    with torch.no_grad():
+                        pred=(out[3].sigmoid()>=.5)
+                        truth=(y>=.5)
+                        tp=(pred & truth).flatten(1).sum(1)
+                        denom=pred.flatten(1).sum(1)+truth.flatten(1).sum(1)
+                        train_dice.extend(torch.where(denom>0,2*tp/denom.clamp_min(1),torch.ones_like(denom,dtype=torch.float)).cpu().tolist())
                 loss_sum+=loss.item()
                 steps+=1
                 logging.info("epoch=%d batch=%d scale=%s loss=%f heads=%s lr=%g",epoch,batch,rate,loss.item(),[v.item() for v in losses],optimizer.param_groups[0]["lr"])
@@ -381,9 +412,11 @@ def main():
         sync(device)
         train_seconds=time.perf_counter()-start
         peak=torch.cuda.max_memory_allocated(device) if device.type=="cuda" else None
+        val_start=time.perf_counter()
         rows,stats=evaluate(model,val,device,limit=1 if a.mode=="smoke" else 0)
+        val_seconds=time.perf_counter()-val_start
         dice=stats["dice"]["mean"]
-        record={"epoch":epoch,"train_loss":loss_sum/steps,"val_dice":dice,"val_iou":stats["iou"]["mean"],"train_seconds":train_seconds,"peak_allocated_bytes":peak}
+        record={"epoch":epoch,"train_loss":loss_sum/steps,"train_dice_raw_sigmoid":float(np.mean(train_dice)),"val_loss":stats["val_loss"]["mean"],"val_dice":dice,"val_iou":stats["iou"]["mean"],"val_hd95":stats["hd95"]["mean"],"val_seconds":val_seconds,"train_seconds":train_seconds,"peak_allocated_bytes":peak}
         history.append(record)
         write_rows(folder/"history.csv",history)
         write_rows(folder/f"val_epoch_{epoch:03}.csv",rows)
@@ -406,6 +439,11 @@ def main():
         x=val[0][0][None].to(device)
         with torch.inference_mode():
             before=model(x)[3].cpu()
+            # 释放训练模型及 Adam 状态的 GPU 内存，再构建重载实例。
+            del optimizer
+            model.to("cpu")
+            if device.type=="cuda":
+                torch.cuda.empty_cache()
             loaded=torch.load(folder/"latest.pth",map_location="cpu")
             restored=PraNet(pretrained=False)
             restored.load_state_dict(loaded["model"],strict=True)
