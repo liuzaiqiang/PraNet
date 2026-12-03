@@ -33,6 +33,8 @@ MEAN = np.array([.485,.456,.406], dtype=np.float32)
 STD = np.array([.229,.224,.225], dtype=np.float32)
 
 
+# 文件哈希用于实验溯源：同名文件可能在不同机器、下载批次或预处理版本中包含不同内容。这里按块读取字节并计算SHA256，避免把大权重一次性载入内存。它证明的是文件字节是否一
+# 致，而非患者身份、视觉相似性或预训练文件来源可信。正式实验应将哈希和文件清单一起保存，而不能只记录文件名。
 def sha(path):
     """按块读取文件计算摘要，避免一次性把大型权重载入内存。"""
     h = hashlib.sha256()
@@ -42,6 +44,8 @@ def sha(path):
     return h.hexdigest()
 
 
+# 本函数将实验配置、TopN排行和指标汇总写成标准JSON。NaN与Inf不是标准JSON数值，故先递归转换为null；这样单边空掩膜导致的不可定义表面距离不会被误写成零。
+# 临时文件与最终文件处于同一目录，先写完再替换可减少训练异常中断产生半写入配置的风险。
 def json_write(path, data):
     """非有限指标用 null 表示；先写临时文件再原子替换，避免半写入配置。"""
     def clean(v):
@@ -57,6 +61,8 @@ def json_write(path, data):
     tmp.replace(path)
 
 
+# 构建确定性的文件stem索引，拒绝同一目录中出现相同stem的不同文件。图像与掩膜随后按键集合精确配对，而不是分别排序后按位置硬配对。大小写归一化能帮助发现潜在冲突，但文
+# 件系统本身仍可能区分大小写。目录为空或不存在应直接失败，不能悄悄删除错误样本。
 def index(folder):
     """按不区分大小写的 stem 配对；缺目录、空目录、重复 ID 均立即失败。"""
     result = {}
@@ -71,11 +77,17 @@ def index(folder):
     return result
 
 
+# 该数据集类读取EMCAD现有的内部train、val、test目录，保持样本划分一致，同时保留PraNet原作者的RGB标准化和训练软掩膜缩放机制。训练返回固定尺寸张量，
+# 验证测试额外保留原图尺寸、原始二值GT和唯一ID。它不生成随机划分，也不复制或修改公共数据。
 class Polyp(Dataset):
     """读取 EMCAD 已有 split 目录；不重新划分，不更改公共数据。"""
     def __init__(self, root, split, size):
         self.size, self.split = size, split
+        # 分别建立图像和掩膜的stem索引。随后比较两个键集合，确保每个样本存在一一对应的标注；仅比较文件数量是不充分的，因为两个目录可能同样长但文件ID不同。排序只用于稳定输出顺
+        # 序，而不是决定配对关系。
         images, masks = index(root/split/"images"), index(root/split/"masks")
+        # 此条件检查两侧样本键集合是否完全相同。如果缺失图像或标签，立即报错并显示两侧差集。科研实验不能通过忽略异常样本来凑出可运行的数据加载器，否则训练和评价样本数量发生变化，难
+        # 以与其他模型公平比较。
         if images.keys() != masks.keys():
             raise ValueError(f"Unpaired {split}: image-only={images.keys()-masks.keys()}, mask-only={masks.keys()-images.keys()}")
         self.items = [(k,images[k],masks[k]) for k in sorted(images)]
@@ -83,10 +95,16 @@ class Polyp(Dataset):
     def __len__(self):
         return len(self.items)
 
+    # 根据稳定样本列表读取一个真实图像、标签及ID，明确图像通道和标签编码。训练路径执行作者所需缩放并返回CHW张量及单通道软目标；评估路径保留原图和原始二值GT，从而在恢复原
+    # 空间后计算指标。读取时使用上下文管理器，离开with块后关闭图像文件，防止长时间遍历造成文件描述符累积。
     def __getitem__(self,i):
         key,ip,mp = self.items[i]
+        # 使用Pillow上下文管理器读取RGB图像，随后复制数组，使后续张量处理不依赖已关闭的文件句柄。convert RGB明确将输入转换为三个颜色通道，避免OpenCV默认B
+        # GR与ImageNet均值方差顺序不一致。原始图像尺寸用于标签校验及评价结果空间恢复。
         with Image.open(ip) as im:
             rgb = np.asarray(im.convert("RGB")).copy()
+        # 读取真实标签而不把它当普通彩色图像进行ImageNet归一化。原始数组用于检测非法类别值和多通道不一致；如果先无条件转换或阈值化，可能掩盖数据准备错误。上下文管理器确保读
+        # 完及时关闭资源，适合长期运行的训练和批量测试。
         with Image.open(mp) as im:
             raw = np.asarray(im).copy()
         if raw.ndim == 3:
@@ -95,11 +113,21 @@ class Polyp(Dataset):
             raw = raw[:,:,0]
         if raw.ndim != 2 or raw.shape != rgb.shape[:2]:
             raise ValueError(f"Image/mask shape mismatch: {ip} / {mp}")
+        # 严格检查二值标注允许的编码范围。0表示背景，1或255表示前景。其他值可能来自错误的图像压缩、插值或标签编码，不能在没有数据依据的情况下全部阈值化。若此条件触发，需要查看
+        # 数据集的标注格式及EMCAD已有解码规则，而不是删除报错样本。
         if not np.isin(raw,[0,1,255]).all():
             raise ValueError(f"Unexpected mask values: {mp}, {np.unique(raw)[:20]}")
+        # 在确认原始标签只有0、1、255后，将非零合法值统一转换成前景1。这样原图空间的掩膜是确定的二值离散数据，而训练过程中可按作者方法生成软目标。此操作不改变文件本身，仅在内
+        # 存中转换，不能用于多类别器官标签。
         mask = (raw != 0).astype(np.uint8)
+        # 将RGB图像缩放至当前网络输入分辨率，并转换为float32及0到1范围。后续才按照ImageNet预训练约定执行逐通道标准化；图像插值与标签插值是两种不同需求。原图数组
+        # 继续保留用于评估导出，不能将缩放后的输入当原图保存。
         x = np.asarray(Image.fromarray(rgb).resize((self.size,self.size),RESAMPLE.BILINEAR),dtype=np.float32)/255
+        # 对RGB每个通道分别减均值并除标准差，然后从HWC排列转为PyTorch卷积要求的CHW排列。copy保证底层NumPy内存布局可用，from_numpy构建张量。Dat
+        # aLoader随后在最前方增加batch维，形成B×3×H×W。
         x = torch.from_numpy(((x-MEAN)/STD).transpose(2,0,1).copy())
+        # 训练时才把GT变换到网络输入网格，以便四个logits监督头直接计算结构损失。PraNet作者原始代码使用双线性缩放训练标签形成连续软监督，当前保留这一行为；它并不表示评
+        # 估时允许对离散GT进行双线性插值。验证和测试必须保留真实掩膜尺寸与二值编码。
         if self.split == "train":
             # 原作者使用双线性缩放二值目标形成软监督；仅训练如此，评价保留原始二值真值。
             y = np.asarray(Image.fromarray(mask*255).resize((self.size,self.size),RESAMPLE.BILINEAR),dtype=np.float32)/255
@@ -110,6 +138,8 @@ class Polyp(Dataset):
         return [{"id":k,"image":p.name,"mask":m.name,"image_sha256":sha(p),"mask_sha256":sha(m)} for k,p,m in self.items]
 
 
+# 正式入口在启动模型计算前扫描三个已准备好的划分并建立内容指纹。跨划分同stem及完全相同图像字节会被拒绝，全部样本进行真实解码检查。它无法证明相邻内镜视频帧或患者级不存在
+# 泄漏，若有视频或患者元数据还需按组审计。
 def preflight(root,size):
     """生成所有划分内容指纹；拒绝同名或完全相同图像跨 split。不能替代患者/视频级审计。"""
     manifests, seen_ids, seen_hash = {}, {}, {}
@@ -130,16 +160,29 @@ def preflight(root,size):
     return manifests
 
 
+# 原作者的结构损失由加权BCE和加权IoU构成。输入pred是未经激活的单通道logits，mask是对应尺寸的二值或训练插值软目标。局部平均与真值差异形成空间权重，使边界
+# 附近误差获得更大权重。该损失四个预测头等权使用，不能把sigmoid概率再次传给BCEWithLogits。
 def structure_loss(pred,mask):
     """作者 Weighted BCE + Weighted IoU：BCE 必须保留逐像素值才能施加边界权重。"""
+    # 对目标掩膜以31×31窗口进行局部平均，计算与原始目标的绝对差，并以1为基础权重加上5倍差值。靠近前景和背景交界的区域通常具有更强差异，因而获得较高权重；该机制没有引入新
+    # 网络参数，也不需要额外人工边界标签。
     w = 1 + 5*(F.avg_pool2d(mask,31,stride=1,padding=15)-mask).abs()
+    # 先以reduction=none取得每一个位置独立的BCE误差，再乘空间权重并按H、W求和，除以对应权重和进行归一化。若提前将BCE化成单标量，就无法实现原公式的逐像素加
+    # 权。这个修正是恢复原意，不是新损失创新。
     bce = (w*F.binary_cross_entropy_with_logits(pred,mask,reduction="none")).sum((2,3))/w.sum((2,3))
+    # 为可微交并计算将logits转换为连续概率。注意这是Weighted IoU分支使用的概率，不是重新输入BCEWithLogits的张量，也不是正式测试阶段逐图min-m
+    # ax后的概率。直接使用argmax或二值阈值会切断有意义的梯度。
     p = pred.sigmoid()
+    # 计算每个样本与通道的加权软交集，对空间维求和。预测概率与目标值相乘表示重合贡献，权重强调边界区域。这个连续量可用于梯度优化，不等价于测试时基于硬掩膜统计的整数TP。
     inter = (p*mask*w).sum((2,3))
+    # 计算加权预测概率和目标的总和；真正的并集还需减去已经重复计入的交集。后续加一平滑项可降低分母接近零时的数值风险。这一损失使用空间加权，而正式评价IoU以二值掩膜及固定统计
+    # 规则计算。
     union = ((p+mask)*w).sum((2,3))
     return (bce+1-(inter+1)/(union-inter+1)).mean()
 
 
+# 检查模型是否返回恰好四个与输入空间一致的单通道输出，并核对数值有限性。这里的检查有助于捕获输出头错位、错误分辨率以及NaN或Inf，但不能单独证明模型结构忠实于论文或所有
+# 参数获得梯度；后续训练还需实际反向验证。
 def check_heads(outputs,x):
     expected = (x.shape[0],1,*x.shape[-2:])
     if len(outputs)!=4 or any(tuple(y.shape)!=expected or not torch.isfinite(y).all() for y in outputs):
@@ -151,13 +194,21 @@ def sync(device):
         torch.cuda.synchronize(device)
 
 
+# 在原始图像空间计算统一二分类指标。输入pred和gt是二值掩膜，prob为用于当前预测的归一化连续分数。TP、TN、FP、FN由逐像素逻辑运算得到；重叠指标、查准率、查全
+# 率及表面距离采用EMCAD参考约定。不可定义的单边空表面距离记录NaN，汇总时报告有效样本数，不能静默视作完美分割。
 def metrics(pred,gt,prob):
     """与 EMCAD binary_metrics 的重叠、空掩膜及 MedPy 表面距离规则对应。"""
     p,g = pred.astype(bool),gt.astype(bool)
+    # 根据预测与真值的布尔交集分别统计正确前景和正确背景像素数。转为整数后便于CSV和JSON记录。这里不能使用归一化概率直接作为布尔值，否则非零概率可能被当作前景；必须先应用
+    # 预先固定的预测阈值。
     tp,tn = int((p&g).sum()),int((~p&~g).sum())
+    # 统计假阳性与假阴性：预测前景但真值背景为FP，预测背景但真值前景为FN。两类错误对Dice分母都有影响，但实际形态位置和边界距离可能不同。保存对应错误图可辅助论文定性分析
+    # ，不能在正式测试时用GT反向修补预测。
     fp,fn = int((p&~g).sum()),int((~p&g).sum())
     d,u = 2*tp+fp+fn,tp+fp+fn
     hd,assd = float("nan"),float("nan")
+    # 只有预测与真值均含前景时，两者表面距离才具有通常的定义。此时使用MedPy的HD95和ASSD实现，默认原图像素单位，不虚构毫米间距。两空与单空应分别处理并记录，否则均值
+    # 会被不合理的零值或无穷值污染。
     if p.any() and g.any():
         hd,assd = float(surface.hd95(p,g)),float(surface.assd(p,g))
     elif not p.any() and not g.any():
@@ -174,8 +225,12 @@ def png(path,arr):
     Image.fromarray(arr.astype(np.uint8)).save(path)
 
 
+# 保存真实预测的原始图像、GT、Prediction及可视化衍生图。掩膜使用无损PNG，前景255背景0；叠加图仅改变展示颜色和透明度，误差图根据实际FP与FN生成。可选的
+# 浮点NPY保存当前后处理概率，便于后续可视化。任何展示输出都不得改变用于指标的真实预测。
 def export(folder,rgb,gt,pred,prob,save_prob):
     """保存真实参与评价的掩膜；叠加图仅用于展示，不参与评价。"""
+    # 创建本次样本或实验独立目录，明确禁止复用已有同名目录。这样重复运行不会无提示覆盖旧预测和日志；如果出现相同ID，应检查数据索引及Run ID，而不是设置exist_ok=
+    # True掩盖冲突。公共数据和预训练目录不用于保存新训练产物。
     folder.mkdir(parents=True,exist_ok=False)
     png(folder/"image.png",rgb)
     for name,mask,color in (("gt",gt,[0,255,0]),("prediction",pred,[255,0,0])):
@@ -203,8 +258,14 @@ def write_rows(path,rows):
         w.writerows(rows)
 
 
+# 装饰整个评估函数，关闭自动微分记录并避免不必要的梯度计算资源。它与model.eval不同：eval控制BN和Dropout等模块运行方式，inference_mode控
+# 制张量与梯度记录。两者都需要，以避免测试时更新训练统计或额外保留计算图。
 @torch.inference_mode()
+# 依次读取验证或测试样本，使用与训练对应的模型及预处理进行预测，恢复到原始图像尺寸并计算逐样本指标。验证可以受smoke限制，正式评估应覆盖固定划分的完整样本。这里的输出文
+# 件与行级指标使用同一个ID，避免单纯依赖目录排序导致定性图错配。
 def evaluate(model,ds,device,limit=0,folder=None,save_prob=False):
+    # 将模型切换为评估模式，冻结BN运行统计并关闭训练态随机行为。仅关闭梯度不能替代该操作；若未调用eval，模型仍可能根据验证或测试样本改变BN缓冲区，导致指标不可复现及数据
+    # 泄漏。
     model.eval()
     rows=[]
     for i in range(len(ds) if not limit else min(limit,len(ds))):
@@ -212,14 +273,22 @@ def evaluate(model,ds,device,limit=0,folder=None,save_prob=False):
         x=x[None].to(device)
         sync(device)
         start=time.perf_counter()
+        # 执行网络真实前向，返回PPD及三个RA分支的四张logits。调用后需核对四头形状和有限数值；最终预测只取作者明确的RA2，即第四个返回值。其他三头在训练阶段参与深度监督
+        # ，不应该在测试时被随意平均为新的结果。
         outputs=model(x)
         sync(device)
         elapsed=time.perf_counter()-start
         check_heads(outputs,x)
         # 原始代码最后一个头是 RA2；先恢复原尺寸 logits，再 sigmoid 和逐图 min-max。
+        # 把最终RA2输出的logits双线性恢复至GT对应原图网格。由于原图和标注已在加载阶段检查尺寸一致，这一操作仅恢复空间，不使用GT内容影响预测。原作者先插值再sigmoi
+        # d，顺序不同可能带来数值差异，因此保留其推理机制。
         logits=F.interpolate(outputs[3],size=gt.shape,mode="bilinear",align_corners=False)
         prob=logits.sigmoid()[0,0].cpu().numpy()
+        # 依据原作者测试代码及EMCAD参考，在每张图内执行min-max归一化。它与直接对sigmoid概率应用0.5阈值不同，并可能在原始概率动态范围很窄时放大差异。必须在实验
+        # 前明确这一后处理，不能在测试后改变阈值或选择更有利的归一化方式。
         prob=(prob-prob.min())/(prob.max()-prob.min()+1e-8)
+        # 使用预先固定的0.5阈值生成正式二值预测掩膜。这个掩膜同时进入指标计算及可视化保存，避免论文展示图经过未报告的后处理。不得根据测试GT调整阈值，或对FP/FN区域进行人工
+        # 形态学修补。
         pred=(prob>=.5).astype(np.uint8)
         row={"id":key,**metrics(pred,gt,prob),"forward_seconds":elapsed}
         if ds.split=="val":
@@ -240,6 +309,8 @@ def evaluate(model,ds,device,limit=0,folder=None,save_prob=False):
     return rows,stats
 
 
+# 保存完整训练状态而不只是一个网络权重张量字典。checkpoint包括模型参数与缓冲区、Adam优化器状态、epoch、实验配置、验证排行及部分随机状态，便于核对训练来源
+# 。当前尚未实现完整精确续训入口，因此不能仅凭这些字段就声称任意断点恢复完全一致。
 def save_ckpt(path,model,optimizer,epoch,config,ranking):
     """在独立实验目录内原子保存完整权重及恢复信息。"""
     tmp=path.with_suffix(".tmp")
@@ -249,6 +320,8 @@ def save_ckpt(path,model,optimizer,epoch,config,ranking):
     tmp.replace(path)
 
 
+# 集中定义Python命令行参数，让Shell设置真正传入训练或测试逻辑。默认数据、权重和输出路径由公共管理模块提供；显式参数可覆盖默认配置。重要参数应同时写入配置和日志。
+# 模型选择与数据协议不能通过一个未记录的环境变量隐式改变。
 def options():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("mode",choices=["train","smoke","val","test"])
@@ -270,6 +343,8 @@ def options():
     return p.parse_args()
 
 
+# 主入口先解析参数并检查设备、数据集名及训练超参数，再根据模式进入训练、验证或测试流程。训练依赖真实公共数据和本地预训练文件；评价恢复完整checkpoint并严格核对数据
+# 清单。通过唯一Run ID及独立目录保证各次实验不互相覆盖。
 def main():
     a=options()
     if not re.fullmatch(r"[A-Za-z0-9_-]+",a.dataset):
@@ -300,10 +375,14 @@ def main():
             raise ValueError("Current data manifest differs from training checkpoint")
         if a.mode=="test":
             ranking_path=a.checkpoint.resolve().parent/"topn.json"
+            # 读取独立验证集确定的TopN候选排行。正式测试要求指定该排行第一名对应的权重及epoch，这一筛选发生在验证阶段，不根据测试指标事后改变。若文件或模型不对应，应明确报错而
+            # 不是自动换用另一个候选权重。
             ranking=json.loads(ranking_path.read_text(encoding="utf-8"))
             if not ranking or a.checkpoint.name!=ranking[0]["file"] or ck["epoch"]!=ranking[0]["epoch"]:
                 raise ValueError("Formal test requires validation-selected rank-1 checkpoint from topn.json")
         model=PraNet(pretrained=False)
+        # 将完整分割checkpoint载入同结构PraNet，要求所有参数键、缓冲区及形状正确匹配。此时编码器和解码器均已在训练中保存，不能再读取ImageNet文件覆盖其中部分
+        # 参数。严格加载可捕获模型变体或版本错误，但还需要在相同输入与eval状态下比较预测一致性。
         model.load_state_dict(ck["model"],strict=True)
         model.to(device)
         folder=a.checkpoint.resolve().parent/"test_results"/(a.mode+"_"+runid)
@@ -313,6 +392,8 @@ def main():
                 raise RuntimeError("Background launcher log/run directory mismatch")
             logging.basicConfig(level=logging.INFO,format="%(asctime)s %(message)s",handlers=[logging.StreamHandler()])
         else:
+            # 创建本次样本或实验独立目录，明确禁止复用已有同名目录。这样重复运行不会无提示覆盖旧预测和日志；如果出现相同ID，应检查数据索引及Run ID，而不是设置exist_ok=
+            # True掩盖冲突。公共数据和预训练目录不用于保存新训练产物。
             folder.mkdir(parents=True,exist_ok=False)
             logging.basicConfig(filename=folder/"test.log",level=logging.INFO,format="%(asctime)s %(message)s")
         logging.info("checkpoint=%s epoch=%s config=%s",a.checkpoint,ck["epoch"],config)
@@ -342,8 +423,12 @@ def main():
     for k,v in list(config.items()):
         if isinstance(v,Path):
             config[k]=str(v.resolve())
+    # 根据真实配置和唯一Run ID生成EMCAD风格的超参数层级。数据集、编码器、输入尺寸、batch、epochs、lr、seed逐级拼接；SMOKE_TEST与正式Pol
+    # yp分开。目录构造函数本身不创建权重，后续使用独占创建来避免覆盖历史运行。
     folder=experiment_path(a.output_root,"SMOKE_TEST" if a.mode=="smoke" else "Polyp",
                            a.dataset,"res2net50",a.img_size,a.batch_size,a.epochs,a.lr,a.seed,runid)
+    # 创建本次样本或实验独立目录，明确禁止复用已有同名目录。这样重复运行不会无提示覆盖旧预测和日志；如果出现相同ID，应检查数据索引及Run ID，而不是设置exist_ok=
+    # True掩盖冲突。公共数据和预训练目录不用于保存新训练产物。
     folder.mkdir(parents=True,exist_ok=False)
     (PROJECT/"logs").mkdir(exist_ok=True)
     # nohup 已重定向标准输出及错误；只用 StreamHandler，避免同一日志重复写入。
@@ -359,10 +444,14 @@ def main():
     json_write(folder/"complexity.json",{"registered_params":total,"trainable_params":trainable,"frozen_params":total-trainable})
     if a.profile:
         from contextlib import redirect_stdout
+        # 将模型切换为评估模式，冻结BN运行统计并关闭训练态随机行为。仅关闭梯度不能替代该操作；若未调用eval，模型仍可能根据验证或测试样本改变BN缓冲区，导致指标不可复现及数据
+        # 泄漏。
         model.eval()
         # 调用作者原有 CalParams；仅统计模型前向，不把 MACs 擅自乘二。
         with (folder/"author_complexity.txt").open("w",encoding="utf-8") as stream, redirect_stdout(stream), torch.no_grad():
             CalParams(model,torch.randn(1,3,a.img_size,a.img_size,device=device))
+    # 使用原作者Adam优化器和预设学习率。默认训练不增加AdamW、额外权重衰减或不明训练技巧。优化器接收模型注册参数，但只有实际获得梯度的参数会被更新，例如未进入分割for
+    # ward的分类头通常不产生梯度。
     optimizer=torch.optim.Adam(model.parameters(),lr=a.lr)
     train=DataLoader(Polyp(root,"train",a.img_size),batch_size=a.batch_size,shuffle=True,num_workers=a.workers,pin_memory=device.type=="cuda")
     val=Polyp(root,"val",a.img_size)
@@ -378,31 +467,43 @@ def main():
         steps=0
         for batch,(images,targets) in enumerate(train,1):
             images,targets=images.to(device),targets.to(device)
+            # 每个DataLoader批次分别经过0.75、1、1.25三个训练尺度，并各自进行一次完整的优化器更新。默认352边长按32倍数取整后为256、352、448。不能将该循
+            # 环误解为多尺度预测融合或梯度累积；实际计算预算和显存峰值都需要考虑最大尺度。
             for rate in SCALES:
                 size=int(round(a.img_size*rate/32)*32)
                 x,y=images,targets
                 if size!=a.img_size:
                     x=F.interpolate(x,size=(size,size),mode="bilinear",align_corners=True)
                     y=F.interpolate(y,size=(size,size),mode="bilinear",align_corners=True)
+                # 清除上一次优化器更新遗留的梯度，避免无意跨batch或跨尺度累积。set_to_none使无梯度状态更易识别，也可能减少清零操作。此处在每个尺度单独调用，忠实反映作者每个
+                # 尺度更新一次参数的训练机制。
                 optimizer.zero_grad(set_to_none=True)
                 # 首次更新核对关键预测头真实参与梯度计算且参数确实变化。
                 key_params=[model.agg1.conv5.weight,model.ra4_conv5.conv.weight,model.ra3_conv4.conv.weight,model.ra2_conv4.conv.weight]
                 before=[p.detach().clone() for p in key_params] if epoch==1 and steps==0 else None
                 out=model(x)
                 check_heads(out,x)
+                # 对四张预测logits分别计算结构损失。每个输出头都接收对应真值的直接监督，不是先融合四头再计算一次损失。应保留原作者等权求和，分析日志时各头损失和总损失不能与只有单头的
+                # 模型直接等量比较。
                 losses=[structure_loss(z,y) for z in out]
                 loss=sum(losses)
                 if not torch.isfinite(loss):
                     raise FloatingPointError("Non-finite loss")
+                # 依据总损失沿当前计算图执行反向传播，为实际参与计算的模型参数生成梯度。若某个关键预测头没有梯度，应检查detach、分支调用及损失监督。完整梯度检查还需注意分类骨干中未被
+                # 分割forward使用的参数不一定有梯度，不能将所有None都视为同一类错误。
                 loss.backward()
                 # 作者采用逐元素裁剪；不是梯度范数裁剪。
                 for p in model.parameters():
                     if p.grad is not None:
                         if not torch.isfinite(p.grad).all():
                             raise FloatingPointError("Non-finite gradient")
+                        # 按作者定义执行逐元素梯度裁剪，将每个梯度值限制到正负0.5，而非对全模型梯度范数进行归一化。两种裁剪方法会产生不同参数更新，不能因为名字相似就替换。裁剪发生在反向之后、o
+                        # ptimizer.step之前。
                         p.grad.clamp_(-.5,.5)
                 if before is not None and any(p.grad is None for p in key_params):
                     raise RuntimeError("A supervised prediction head received no gradient")
+                # Adam根据当前尺度计算得到的梯度和内部一阶、二阶状态更新参数。仅前向与反向成功不能证明参数真正变化，因此首次更新前后会比较关键预测头权重，并记录检查结果。该过程每个尺度
+                # 独立执行。
                 optimizer.step()
                 if before is not None:
                     if not any(not torch.equal(old,p.detach()) for old,p in zip(before,key_params)):
@@ -433,6 +534,8 @@ def main():
         write_rows(folder/f"val_epoch_{epoch:03}.csv",rows)
         filename=f"epoch_{epoch:03}.pth"
         new={"epoch":epoch,"dice":dice,"file":filename}
+        # 按照独立验证集Dice从大到小排列候选，同分优先较早epoch，截取预先配置的TopN。只有当前运行新目录中的落选候选可被清理，不访问其他实验权重。排行写入文件便于正式测
+        # 试选择唯一验证最优权重。
         next_rank=sorted(ranking+[new],key=lambda r:(-r["dice"],r["epoch"]))[:a.top_n]
         if new in next_rank:
             save_ckpt(folder/filename,model,optimizer,epoch,config,next_rank)
@@ -446,6 +549,8 @@ def main():
         logging.info("epoch summary=%s topn=%s",record,ranking)
     if a.mode=="smoke":
         # 同一真实验证图像，严格重建并比较重载前后输出。
+        # 将模型切换为评估模式，冻结BN运行统计并关闭训练态随机行为。仅关闭梯度不能替代该操作；若未调用eval，模型仍可能根据验证或测试样本改变BN缓冲区，导致指标不可复现及数据
+        # 泄漏。
         model.eval()
         x=val[0][0][None].to(device)
         with torch.inference_mode():
@@ -460,6 +565,8 @@ def main():
             restored.load_state_dict(loaded["model"],strict=True)
             restored.to(device).eval()
             after=restored(x)[3].cpu()
+            # 比较保存和严格重载前后相同输入、相同eval模式下的最终预测logits，在框架定义的合理数值容差内要求一致。若失败应定位网络结构、BN缓冲区、权重格式、随机行为或设备精
+            # 度问题；不能忽略差异直接开始正式实验。
             torch.testing.assert_close(before,after)
         rows,stats=evaluate(restored,val,device,limit=1,folder=folder,save_prob=a.save_probability)
         write_rows(folder/"smoke_val_metrics.csv",rows)
