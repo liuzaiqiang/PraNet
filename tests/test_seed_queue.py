@@ -58,7 +58,8 @@ class SeedQueueIntegration(unittest.TestCase):
             (self.root/directory).mkdir(parents=True)
         for file in ("run_seed_queue.sh","start_train_polyp.sh","start_test_polyp.sh"):
             shutil.copy2(ROOT/"sh"/file,self.root/"sh"/file)
-        shutil.copy2(ROOT/"utils/seed_queue.py",self.root/"utils/seed_queue.py")
+        for file in ("seed_queue.py","queue_lock.py"):
+            shutil.copy2(ROOT/"utils"/file,self.root/"utils"/file)
         (self.root/"run_polyp.py").write_text(FAKE_MODEL)
         base=self.root/"mock_conda"
         (base/"etc/profile.d").mkdir(parents=True)
@@ -126,6 +127,52 @@ class SeedQueueIntegration(unittest.TestCase):
         code,summary=self.finish(folder)
         self.assertNotEqual(code,0)
         self.assertEqual([t["exit_code"] for t in summary["tasks"]],[0,7,0])
+
+    def test_duplicate_queue_rejected(self):
+        first=self.start(1,2,MOCK_SLEEP="30")
+        first_pid=self.queue_pid
+        deadline=time.monotonic()+10
+        while not self.events.exists() and time.monotonic()<deadline:
+            time.sleep(.05)
+        self.assertTrue(self.events.exists())
+        try:
+            second=self.start(3,4)
+            code,summary=self.finish(second)
+            self.assertNotEqual(code,0)
+            self.assertEqual(summary["tasks"],[])
+            self.assertIn("already active",(second/"queue.log").read_text())
+            self.assertEqual(self.events.read_text().splitlines(),["start:train:1"])
+        finally:
+            self.queue_pid=first_pid
+            os.kill(first_pid,signal.SIGTERM)
+            self.finish(first)
+        # 旧队列退出后必须可以重新获取锁；不靠删除锁文件或 PID 复用。
+        third=self.start(5)
+        code,_=self.finish(third)
+        self.assertEqual(code,0,(third/"queue.log").read_text())
+
+    def test_standalone_returns_before_model_finishes(self):
+        env=dict(self.env,MOCK_SLEEP="2")
+        for stage in ("train","test"):
+            if stage=="test":
+                env["CKPT"]=str(checkpoint)
+            result=subprocess.run(["bash",str(self.root/"sh"/f"start_{stage}_polyp.sh")],
+                                  cwd=self.root,env=env,capture_output=True,text=True,timeout=10)
+            self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+            fields=dict(line[len("[INFO] "):].split("=",1) for line in result.stdout.splitlines()
+                        if line.startswith("[INFO] ") and "=" in line and line.split("=",1)[0] in
+                        ("[INFO] LOG_FILE","[INFO] PID_FILE","[INFO] EXIT_CODE_FILE"))
+            exit_file=Path(fields["EXIT_CODE_FILE"])
+            self.assertFalse(exit_file.exists(),"standalone launcher waited for model completion")
+            self.assertTrue(Path(fields["PID_FILE"]).is_file())
+            self.assertTrue(Path(fields["LOG_FILE"]).is_file())
+            deadline=time.monotonic()+10
+            while not exit_file.exists() and time.monotonic()<deadline:
+                time.sleep(.05)
+            self.assertEqual(exit_file.read_text().strip(),"0")
+            if stage=="train":
+                run_line=next(x for x in Path(fields["LOG_FILE"]).read_text().splitlines() if x.startswith("Run directory: "))
+                checkpoint=Path(run_line.split(": ",1)[1])/"best.pth"
 
     def test_invalid_seeds(self):
         for values in (("1","1"),("4294967296",),("-1",)):
