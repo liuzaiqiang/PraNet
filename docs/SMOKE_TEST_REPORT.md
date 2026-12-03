@@ -40,3 +40,6 @@
 
 ## 当前协议修正
 已删除 Polyp 动态榜单相关源码和参数；当前训练只以独立 val Dice 保存 best.pth，不执行训练期间 test 推理。原只读评估保护及其回归测试仍保留。当前变更尚未在真实服务器执行完整训练或测试。
+
+## 多种子串行队列集成测试
+本地执行 python -m unittest discover -s tests -p test_seed_queue.py -v，5项全部通过（21.520秒）。本地复制的 utils/seed_queue.py 和 tests/test_seed_queue.py 经 git hash-object 核对与远程 Blob 完全一致（a26bf3c0b7cecf9b2e5ba825b2ac675e180a30a9、bb74ef42b309421cf462888942080d0b3c108be8）；三份 Shell 去除注释后按字符长度和 FNV-1a 校验与远程一致（1482/f33710d2、5561/bae2a58e、4600/e4c9eef8），bash -n 全部通过。Python 调度器 py_compile 通过。模拟 Conda、数据目录及模型进程，实际执行队列和单次 Shell 调度，验证三种子完整串行 train_test、失败停止、失败继续且最终非零、非法种子拒绝、TERM 取消不启动下一种子。未执行真实 Conda、GPU、模型训练或真实数据测试；非科研实验验收。
