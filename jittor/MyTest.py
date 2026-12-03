@@ -1,4 +1,6 @@
 import os, argparse
+from datetime import datetime
+import uuid
 from pathlib import Path
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 SHARED_ROOT = PROJECT_ROOT.joinpath('..','..','..','..').resolve()
@@ -20,10 +22,13 @@ parser.add_argument('--data_root', default=str(SHARED_ROOT/'data'/'polyp'/'TestD
 opt = parser.parse_args()
 if not Path(opt.pth_path).is_file():
     raise FileNotFoundError(opt.pth_path)
+run_root = PROJECT_ROOT/'results'/'jittor_runs'/(datetime.now().strftime('%Y%m%d%H%M%S')+'_'+uuid.uuid4().hex[:8])
+run_root.mkdir(parents=True, exist_ok=False)
+print('Jittor prediction root:', run_root)
 
 for _data_name in ['CVC-300', 'CVC-ClinicDB', 'CVC-ColonDB', 'ETIS-LaribPolypDB', 'Kvasir']:
     data_path = str(Path(opt.data_root)/_data_name)
-    save_path = str(PROJECT_ROOT/'results'/'JittorPraNet'/_data_name) + os.sep
+    save_path = str(run_root/'JittorPraNet'/_data_name) + os.sep
     model = PraNet()
     model.load(opt.pth_path)
     model.eval()
