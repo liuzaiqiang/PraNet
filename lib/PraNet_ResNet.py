@@ -4,6 +4,7 @@ import torchvision.models as models
 import torch.nn.functional as F
 from .ResNet import ResNet
 from .project_paths import DEFAULT_PRETRAINED_DIR, require_weight
+from .load_logging import load_strict_weights, load_event
 import math
 
 
@@ -216,7 +217,7 @@ class CRANet(nn.Module):
         res50 = models.resnet50(pretrained=False)
         # torchvision 历史 ResNet50 ImageNet 权重；仅用于非默认 CRANet/ResNet 变体。
         path = require_weight(None, 'RESNET50_WEIGHT', DEFAULT_PRETRAINED_DIR/'resnet'/'resnet50-19c8e357.pth')
-        res50.load_state_dict(torch.load(str(path), map_location='cpu'), strict=True)
+        load_strict_weights(res50, path, 'resnet50_pretrained_source')
         pretrained_dict = res50.state_dict()
         all_params = {}
         for k, v in self.resnet.state_dict().items():
@@ -224,7 +225,8 @@ class CRANet(nn.Module):
                 v = pretrained_dict[k]
                 all_params[k] = v
         assert len(all_params.keys()) == len(self.resnet.state_dict().keys())
-        self.resnet.load_state_dict(all_params)
+        with load_event('resnet50_pretrained_target', path, detail='strict=True'):
+            self.resnet.load_state_dict(all_params)
 
     # @staticmethod
     # def weights_init(m):
