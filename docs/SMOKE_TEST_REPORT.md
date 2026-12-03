@@ -43,3 +43,6 @@
 
 ## 多种子串行队列集成测试
 本地执行 python -m unittest discover -s tests -p test_seed_queue.py -v，5项全部通过（21.520秒）。本地复制的 utils/seed_queue.py 和 tests/test_seed_queue.py 经 git hash-object 核对与远程 Blob 完全一致（a26bf3c0b7cecf9b2e5ba825b2ac675e180a30a9、bb74ef42b309421cf462888942080d0b3c108be8）；三份 Shell 去除注释后按字符长度和 FNV-1a 校验与远程一致（1482/f33710d2、5561/bae2a58e、4600/e4c9eef8），bash -n 全部通过。Python 调度器 py_compile 通过。模拟 Conda、数据目录及模型进程，实际执行队列和单次 Shell 调度，验证三种子完整串行 train_test、失败停止、失败继续且最终非零、非法种子拒绝、TERM 取消不启动下一种子。未执行真实 Conda、GPU、模型训练或真实数据测试；非科研实验验收。
+
+## 后台与队列复核补充
+本次实际本地测试：utils/queue_lock.py 与远程 blob 7859885ff0f97908855cc1ad4a21284c14faba75 一致，执行 GPU 数字编号归一化、非法设备拒绝、同资源互斥、不同资源独立、bash/nohup 子进程继承锁、持有者退出后可重新获取，均通过。新增重复队列和单次快速返回测试尚未运行完整集成套件；先前五项集成测试为此前版本结果，不能视为本次全部测试已通过。未执行真实 GPU/数据训练或测试。锁仅覆盖本机同用户的 PraNet 队列（GPU 编号映射一致时），不覆盖单次训练和其他模型、用户。
