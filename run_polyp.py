@@ -26,7 +26,6 @@ from utils.utils import CalParams
 
 from lib.project_paths import PROJECT_ROOT as PROJECT, DEFAULT_POLYP_ROOT as DATA_ROOT, DEFAULT_RES2NET as WEIGHT
 from lib.experiment_paths import experiment_path
-from utils.topn import validate_topn, should_enter, insert_entry, candidate_name
 EXTENSIONS = {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp"}
 SCALES = (0.75, 1.0, 1.25)
 RESAMPLE = getattr(Image, "Resampling", Image)
@@ -45,7 +44,7 @@ def sha(path):
     return h.hexdigest()
 
 
-# 本函数将实验配置、TopN排行和指标汇总写成标准JSON。NaN与Inf不是标准JSON数值，故先递归转换为null；这样单边空掩膜导致的不可定义表面距离不会被误写成零。
+# 本函数将实验配置、最佳验证记录和指标汇总写成标准JSON。NaN与Inf不是标准JSON数值，故先递归转换为null；这样单边空掩膜导致的不可定义表面距离不会被误写成零。
 # 临时文件与最终文件处于同一目录，先写完再替换可减少训练异常中断产生半写入配置的风险。
 def json_write(path, data):
     """非有限指标用 null 表示；先写临时文件再原子替换，避免半写入配置。"""
@@ -340,13 +339,13 @@ def evaluate_readonly(model,ds,device,**kwargs):
     return result
 
 
-# 保存完整训练状态而不只是一个网络权重张量字典。checkpoint包括模型参数与缓冲区、Adam优化器状态、epoch、实验配置、验证排行及部分随机状态，便于核对训练来源
+# 保存完整训练状态而不只是一个网络权重张量字典。checkpoint包括模型参数与缓冲区、Adam优化器状态、epoch、实验配置、最佳验证记录及部分随机状态，便于核对训练来源
 # 。当前尚未实现完整精确续训入口，因此不能仅凭这些字段就声称任意断点恢复完全一致。
-def save_ckpt(path,model,optimizer,epoch,config,ranking):
+def save_ckpt(path,model,optimizer,epoch,config,best_validation):
     """在独立实验目录内原子保存完整权重及恢复信息。"""
     tmp=path.with_suffix(".tmp")
     torch.save(dict(model=model.state_dict(),optimizer=optimizer.state_dict(),epoch=epoch,
-        config=config,ranking=ranking,torch_rng=torch.get_rng_state(),
+        config=config,best_validation=best_validation,torch_rng=torch.get_rng_state(),
         cuda_rng=torch.cuda.get_rng_state_all() if torch.cuda.is_available() else []),tmp)
     tmp.replace(path)
 
@@ -367,10 +366,6 @@ def options():
     p.add_argument("--lr",type=float,default=1e-4)
     p.add_argument("--seed",type=int,default=2222)
     p.add_argument("--workers",type=int,default=4)
-    p.add_argument("--top-n",type=int,default=3,help="maximum dynamic validation-ranked candidates")
-    p.add_argument("--topn-enabled",type=int,choices=[0,1],default=1)
-    p.add_argument("--topn-threshold",type=float,default=0.,help="inclusive validation Dice percentage")
-    p.add_argument("--topn-test-enabled",type=int,choices=[0,1],default=1,help="full online test for each admitted candidate; never rank by test")
     p.add_argument("--device",default="cuda")
     p.add_argument("--save-probability",action="store_true")
     p.add_argument("--profile",action="store_true")
@@ -385,9 +380,8 @@ def main():
         raise ValueError("PraNet V1 supports binary polyp segmentation only, not Synapse/ACDC")
     if not re.fullmatch(r"[A-Za-z0-9_-]+",a.dataset):
         raise ValueError("Invalid dataset directory name")
-    if a.img_size<64 or a.img_size%32 or min(a.batch_size,a.epochs,a.top_n)<1 or a.lr<=0 or a.workers<0:
+    if a.img_size<64 or a.img_size%32 or min(a.batch_size,a.epochs)<1 or a.lr<=0 or a.workers<0:
         raise ValueError("Invalid training configuration")
-    validate_topn(a.topn_enabled,a.top_n,a.topn_threshold)
     device=torch.device(a.device)
     if device.type=="cuda" and not torch.cuda.is_available():
         raise RuntimeError("CUDA required but not available")
@@ -411,12 +405,11 @@ def main():
         if actual!=config["manifest"]:
             raise ValueError("Current data manifest differs from training checkpoint")
         if a.mode=="test":
-            ranking_path=a.checkpoint.resolve().parent/"topn.json"
-            # 读取独立验证集确定的TopN候选排行。正式测试要求指定该排行第一名对应的权重及epoch，这一筛选发生在验证阶段，不根据测试指标事后改变。若文件或模型不对应，应明确报错而
-            # 不是自动换用另一个候选权重。
-            ranking=json.loads(ranking_path.read_text(encoding="utf-8"))
-            if not ranking or a.checkpoint.name!=ranking[0]["file"] or ck["epoch"]!=ranking[0]["epoch"]:
-                raise ValueError("Formal test requires validation-selected rank-1 checkpoint from topn.json")
+            # 正式测试只接受独立验证集选定的 best.pth；不依据测试结果筛选权重。
+            best_path=a.checkpoint.resolve().parent/"best_validation.json"
+            best=json.loads(best_path.read_text(encoding="utf-8"))
+            if a.checkpoint.name!="best.pth" or ck["epoch"]!=best["epoch"] or ck.get("best_validation")!=best:
+                raise ValueError("Formal test requires the validation-selected best.pth and matching best_validation.json")
         model=PraNet(pretrained=False)
         # 将完整分割checkpoint载入同结构PraNet，要求所有参数键、缓冲区及形状正确匹配。此时编码器和解码器均已在训练中保存，不能再读取ImageNet文件覆盖其中部分
         # 参数。严格加载可捕获模型变体或版本错误，但还需要在相同输入与eval状态下比较预测一致性。
@@ -456,9 +449,8 @@ def main():
     config.update(run_id=runid,launcher_log=launch_log,manifest=manifests,weight_sha256=sha(a.pretrained),
         git_commit=subprocess.check_output(["git","rev-parse","HEAD"],cwd=PROJECT,text=True).strip(),
         torch_version=str(torch.__version__),cuda_version=torch.version.cuda,scales=SCALES,
-        threshold=.5,postprocess="sigmoid then per-image minmax",selection="val dice desc; earlier epoch tie; test metrics observation only",
-        online_test_observation=bool(a.mode=="train" and a.topn_enabled and a.topn_test_enabled),
-        test_metrics_used_for_ranking=False)
+        threshold=.5,postprocess="sigmoid then per-image minmax",selection="strictly improved validation Dice; earlier epoch tie",
+        test_inference_during_training=False)
     for k,v in list(config.items()):
         if isinstance(v,Path):
             config[k]=str(v.resolve())
@@ -494,12 +486,10 @@ def main():
     optimizer=torch.optim.Adam(model.parameters(),lr=a.lr)
     train=DataLoader(Polyp(root,"train",a.img_size),batch_size=a.batch_size,shuffle=True,num_workers=a.workers,pin_memory=device.type=="cuda")
     val=Polyp(root,"val",a.img_size)
-    ranking=[]
+    best_dice=float("-inf")
+    best_validation=None
     history=[]
-    candidate_history=[]
-    json_write(folder/"topn.json",ranking)
-    # test 数据只在候选入榜后实例化，smoke 和关闭在线测试的运行不进行 test 推理。
-    online_test=a.mode=="train" and bool(a.topn_enabled and a.topn_test_enabled)
+    # 训练阶段只对 train/val 进行模型计算；test 仅在单独测试入口推理。
     for epoch in range(1,(1 if a.mode=="smoke" else a.epochs)+1):
         model.train()
         start=time.perf_counter()
@@ -577,59 +567,19 @@ def main():
         record={"epoch":epoch,"train_loss":loss_sum/steps,"train_dice_raw_sigmoid":float(np.mean(train_dice)),
                 "val_loss":stats["val_loss"]["mean"],"val_dice":dice,"val_iou":stats["iou"]["mean"],
                 "val_hd95":None,"val_seconds":val_seconds,"train_seconds":train_seconds,"peak_allocated_bytes":peak,
-                "topn_admitted":0,"test_dice":None,"test_hd95":None,"test_iou":None,"test_assd":None,
-                "test_surface_defined":None,"test_samples":None,"test_seconds":None}
+                "is_new_best":int(dice>best_dice)}
         write_rows(folder/f"val_epoch_{epoch:03}.csv",rows)
-        # 参考 EMCAD Synapse：榜未满则允许同分进入，榜满必须严格超越榜尾。关闭 TopN 时仅保留 best.pth。
-        capacity=a.top_n if a.topn_enabled else 1
-        threshold=a.topn_threshold if a.topn_enabled and a.mode!="smoke" else 0.
-        admitted=should_enter(dice,ranking,capacity,threshold)
-        if admitted:
-            record["topn_admitted"]=1
-            filename=f"epoch_{epoch:03}.pth" if a.topn_enabled else "best.pth"
-            new={"epoch":epoch,"dice":dice,"val_dice":dice,"file":filename,
-                 "test_dice":None,"test_hd95":None,"test_iou":None,"test_assd":None,
-                 "test_surface_defined":None,"test_samples":None,"test_seconds":None}
-            if online_test:
-                logging.info("TOPN_TEST_START epoch=%d val_dice=%.8f",epoch,dice)
-                test=Polyp(root,"test",a.img_size)
-                test_start=time.perf_counter()
-                # 无 limit，无 optimizer，无 backward；固定本轮模型，逐张评估完整 test。
-                test_rows,test_stats=evaluate_readonly(model,test,device,compute_surface=True)
-                if len(test_rows)!=len(test):
-                    raise RuntimeError("Incomplete TopN test evaluation")
-                test_seconds=time.perf_counter()-test_start
-                new.update(test_dice=test_stats["dice"]["mean"],test_hd95=test_stats["hd95"]["mean"],
-                           test_iou=test_stats["iou"]["mean"],test_assd=test_stats["assd"]["mean"],
-                           test_surface_defined=test_stats["hd95"]["defined"],test_samples=len(test_rows),test_seconds=test_seconds)
-                filename=candidate_name(epoch,new["test_dice"],new["test_hd95"])
-                new["file"]=filename
-                test_folder=folder/"topn_test"/f"epoch_{epoch:03}"
-                test_folder.mkdir(parents=True,exist_ok=False)
-                write_rows(test_folder/"metrics.csv",test_rows)
-                json_write(test_folder/"summary.json",{"epoch":epoch,"val_dice":dice,"split":"test",
-                           "state_unchanged":True,"ranking_metric":"val_dice","samples":len(test_rows),"metrics":test_stats})
-                logging.info("TOPN_TEST_RESULT epoch=%d entry=%s",epoch,new)
-                record.update({k:v for k,v in new.items() if k.startswith("test_")})
-            # 注意：new["dice"] 始终是验证 Dice，文件名中的 test Dice/HD95 绝不用于排序。
-            next_rank,evicted=insert_entry(ranking,new,capacity)
-            save_ckpt(folder/filename,model,optimizer,epoch,config,next_rank)
-            candidate_history.append(new.copy())
-            write_rows(folder/"topn_history.csv",candidate_history)
-            # 先原子发布新榜单，再移除本次运行中被淘汰的权重；历史指标与测试记录永不随权重删除。
-            json_write(folder/"topn.json",next_rank)
-            for old in evicted:
-                if old["file"]!=filename:
-                    (folder/old["file"]).unlink()
-                    logging.info("TOPN_EVICT epoch=%s file=%s val_dice=%s",old["epoch"],old["file"],old["dice"])
-            ranking=next_rank
-            logging.info("TOPN_ADMITTED epoch=%d file=%s val_dice=%.8f",epoch,filename,dice)
-        else:
-            logging.info("TOPN_REJECTED epoch=%d val_dice=%.8f",epoch,dice)
+        # 与 EMCAD Polyp 一致：只有验证 Dice 严格刷新历史最优才保存 best.pth；同分保留较早轮次。
+        if dice>best_dice:
+            best_dice=dice
+            best_validation={"epoch":epoch,"val_dice":dice,"val_iou":stats["iou"]["mean"],"file":"best.pth"}
+            save_ckpt(folder/"best.pth",model,optimizer,epoch,config,best_validation)
+            json_write(folder/"best_validation.json",best_validation)
+            logging.info("BEST_VALIDATION epoch=%d val_dice=%.8f file=best.pth",epoch,dice)
         history.append(record)
         write_rows(folder/"history.csv",history)
-        save_ckpt(folder/"latest.pth",model,optimizer,epoch,config,ranking)
-        logging.info("epoch summary=%s topn=%s",record,ranking)
+        save_ckpt(folder/"latest.pth",model,optimizer,epoch,config,best_validation)
+        logging.info("epoch summary=%s best_validation=%s",record,best_validation)
     if a.mode=="smoke":
         # 同一真实验证图像，严格重建并比较重载前后输出。
         # 将模型切换为评估模式，冻结BN运行统计并关闭训练态随机行为。仅关闭梯度不能替代该操作；若未调用eval，模型仍可能根据验证或测试样本改变BN缓冲区，导致指标不可复现及数据
