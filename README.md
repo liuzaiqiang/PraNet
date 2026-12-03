@@ -1,3 +1,7 @@
+> **本分支工程使用说明（非原作者 README 内容）**
+>
+> 仅 codex_deal_1 分支：默认公共数据和预训练权重在项目根目录向上四级，训练产物按核心超参数拼接至 model_pth。RTX 3090 Ti 独立环境安装：`bash sh/install_pranet.sh`（后台、环境名 pranet）。真实验收：`bash sh/start_smoke_polyp.sh`。七个训练/验证/测试启动器均后台运行。详情见 [docs/HOW_TO_RUN.md](docs/HOW_TO_RUN.md)、[docs/SMOKE_TEST_REPORT.md](docs/SMOKE_TEST_REPORT.md) 和 [docs/PRANET_KNOWLEDGE_GUIDE.md](docs/PRANET_KNOWLEDGE_GUIDE.md)。原作者历史协议仍保留在下方，其旧相对路径与原环境版本仅作为历史参考。真实服务器训练尚未验收。
+
 # PraNet: Parallel Reverse Attention Network for Polyp Segmentation (MICCAI2020-Oral & MICCAI2025 Young Scientist Publication Impact Award)
 
 > **Authors:** 
