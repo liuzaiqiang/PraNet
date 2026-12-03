@@ -282,7 +282,11 @@ def main():
     if device.type=="cuda" and not torch.cuda.is_available():
         raise RuntimeError("CUDA required but not available")
     root=a.data_root.resolve()/a.dataset
-    runid=time.strftime("%Y%m%d%H%M%S")+"_"+uuid.uuid4().hex[:8]
+    # Shell 后台启动器与 Python 共享唯一 Run ID；直接调用 Python 时仍生成独立 ID。
+    runid=os.environ.get("PRANET_RUN_ID") or time.strftime("%Y%m%d%H%M%S")+"_"+uuid.uuid4().hex[:8]
+    if not re.fullmatch(r"[0-9]{14}_[0-9a-f]{8,32}",runid):
+        raise ValueError("Invalid PRANET_RUN_ID")
+    launch_log=os.environ.get("PRANET_LAUNCH_LOG")
     if a.mode in ("val","test"):
         if a.checkpoint is None or not a.checkpoint.is_file():
             raise FileNotFoundError("Provide an existing --checkpoint")
@@ -305,8 +309,14 @@ def main():
         model.load_state_dict(ck["model"],strict=True)
         model.to(device)
         folder=a.checkpoint.resolve().parent/"test_results"/(a.mode+"_"+runid)
-        folder.mkdir(parents=True,exist_ok=False)
-        logging.basicConfig(filename=folder/"test.log",level=logging.INFO,format="%(asctime)s %(message)s")
+        # 后台启动器已原子创建本次测试目录并打开 test.log；严禁复用其他历史目录。
+        if launch_log:
+            if Path(launch_log).resolve() != (folder/"test.log").resolve() or not folder.is_dir() or not Path(launch_log).is_file():
+                raise RuntimeError("Background launcher log/run directory mismatch")
+            logging.basicConfig(level=logging.INFO,format="%(asctime)s %(message)s",handlers=[logging.StreamHandler()])
+        else:
+            folder.mkdir(parents=True,exist_ok=False)
+            logging.basicConfig(filename=folder/"test.log",level=logging.INFO,format="%(asctime)s %(message)s")
         logging.info("checkpoint=%s epoch=%s config=%s",a.checkpoint,ck["epoch"],config)
         ds=Polyp(root,a.mode,size)
         rows,stats=evaluate(model,ds,device,folder=folder,save_prob=a.save_probability)
@@ -327,7 +337,7 @@ def main():
     if not a.pretrained.is_file():
         raise FileNotFoundError(a.pretrained)
     config=vars(a).copy()
-    config.update(manifest=manifests,weight_sha256=sha(a.pretrained),
+    config.update(run_id=runid,launcher_log=launch_log,manifest=manifests,weight_sha256=sha(a.pretrained),
         git_commit=subprocess.check_output(["git","rev-parse","HEAD"],cwd=PROJECT,text=True).strip(),
         torch_version=str(torch.__version__),cuda_version=torch.version.cuda,scales=SCALES,
         threshold=.5,postprocess="sigmoid then per-image minmax",selection="val dice desc; earlier epoch tie")
@@ -337,9 +347,11 @@ def main():
     folder=a.output_root/("SMOKE_TEST" if a.mode=="smoke" else "Polyp")/("dataset_"+a.dataset)/"encoder_res2net50"/f"img_{a.img_size}"/f"batch_{a.batch_size}"/f"epochs_{a.epochs}"/f"lr_{a.lr}"/f"seed_{a.seed}"/runid
     folder.mkdir(parents=True,exist_ok=False)
     (PROJECT/"logs").mkdir(exist_ok=True)
-    logging.basicConfig(level=logging.INFO,format="%(asctime)s %(message)s",handlers=[
-        logging.FileHandler(PROJECT/"logs"/("train_"+a.dataset+"_"+a.mode+"_"+runid+".log")),
-        logging.StreamHandler()])
+    # nohup 已重定向标准输出及错误；只用 StreamHandler，避免同一日志重复写入。
+    handlers=[logging.StreamHandler()]
+    if not launch_log:
+        handlers.insert(0,logging.FileHandler(PROJECT/"logs"/("train_"+a.dataset+"_"+a.mode+"_"+runid+".log")))
+    logging.basicConfig(level=logging.INFO,format="%(asctime)s %(message)s",handlers=handlers)
     json_write(folder/"config.json",config)
     logging.info("output=%s; train/val/test counts=%s",folder,{k:len(v) for k,v in manifests.items()})
     model=PraNet(pretrained=True,pretrained_path=a.pretrained).to(device)
