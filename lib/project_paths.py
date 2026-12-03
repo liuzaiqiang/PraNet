@@ -1,6 +1,7 @@
 """公共只读输入路径；以仓库根为基准，绝不以调用者 cwd 为基准。"""
 import os
 from pathlib import Path
+from .load_logging import emit_load
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 SHARED_ROOT = PROJECT_ROOT.joinpath("..", "..", "..", "..").resolve()
@@ -18,5 +19,6 @@ def resolve_input(value, env, default):
 def require_weight(value, env, default):
     path = resolve_input(value, env, default)
     if not path.is_file():
+        emit_load(f"[LOAD_FAILED] role=required_weight path={path} error=FileNotFoundError: missing local weight", error=True)
         raise FileNotFoundError(f"Required local weight not found: {path}")
     return path
