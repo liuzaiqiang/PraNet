@@ -73,3 +73,28 @@ PraNet V1 为二维二分类息肉分割模型，不扩展 Synapse、ACDC 或其
     CONDA_BASE=/root/miniconda3 CONDA_ENV_PREFIX=/root/miniconda3/envs/pranet bash sh/start_train_colondb.sh
     CONDA_BASE=/root/miniconda3 CONDA_ENV_PREFIX=/root/miniconda3/envs/pranet bash sh/install_pranet.sh
 所有启动器仍为后台执行。
+
+## 同一模型多随机种子串行队列（EMCAD 模式）
+新增 sh/run_seed_queue.sh 和 utils/seed_queue.py。参考 EMCAD 261129_DySampledtscy_PointRendkndxh 的 sh/run_seed_queue.sh：复用单次训练启动器，依次传入 SEED，等待真正退出才继续。PraNet 单次启动器采用独立 nohup 监护进程，不能直接 source 或 wait 非子进程，因此只增加内部 PRANET_QUEUE_WAIT=1 合约：队列调用时等待监护进程，核对实际退出码；普通单次调用不改变后台行为。外部队列本身默认 nohup 后台运行。
+
+```bash
+# 同一数据集仅串行训练三次（默认模式）
+DATASET_NAME=ColonDB CUDA_DEVICE=0 bash sh/run_seed_queue.sh polyp 2222 3407 5678
+
+# Kvasir 数据集，统一指定不同服务器的虚拟环境
+CONDA_BASE=/root/miniconda3 CONDA_ENV_PREFIX=/root/miniconda3/envs/pranet \
+DATASET_NAME=Kvasir CUDA_DEVICE=1 bash sh/run_seed_queue.sh polyp 2222 3407 5678
+
+# 可选：所有种子训练结束后，才按顺序测试各自的验证最优 best.pth
+QUEUE_MODE=train_test DATASET_NAME=ColonDB bash sh/run_seed_queue.sh polyp 2222 3407 5678
+
+# 可选：某个已确认退出的任务失败后继续其他种子，队列最终仍返回非零
+CONTINUE_ON_ERROR=1 bash sh/run_seed_queue.sh polyp 2222 3407 5678
+```
+
+- 参数：polyp 为通用启动器键，colondb 为 ColonDB 专用别名；DATASET_NAME 与现有单次入口一致。仅使用本模型既有二分类息肉数据，不扩展 Synapse、ACDC，不引入动态 TopN。种子为 0 到 4294967295 的非负整数，禁止重复。默认 QUEUE_MODE=train，CONTINUE_ON_ERROR=0，RUN_PURPOSE 可记录实验目的。
+- CUDA_DEVICE、CONDA_BASE、CONDA_ENV_PREFIX、IMG_SIZE、BATCH_SIZE、MAX_EPOCHS、BASE_LR、NUM_WORKERS、DATA_ROOT、PRETRAINED_WEIGHT、OUTPUT_ROOT 等配置由队列传递至原单次启动器。每个 seed 独立创建模型及优化器，重新加载同一预训练权重，不接续上一 seed。超参数目录结构仍由 run_polyp.py 原逻辑生成。不要在队列运行时修改代码、数据或启动脚本。
+- QUEUE_PYTHON 默认 Conda base/bin/python，只用于标准库调度；每个训练/测试启动器仍激活 CONDA_ENV_PREFIX。没有任何 GPU 资源预留或跨队列全局锁；同一队列严格串行，但请避免自行在同一 GPU 并行启动多个队列。
+- 队列日志在项目根 logs/seed_queue_数据集_时间戳_唯一ID/，包含 queue.log、queue.pid、exit_code、queue_summary.json、train_seed_NNN.log（启动器输出）及可选 test_seed_NNN.log。每次训练/测试的详细日志及权重仍按原规则存放；summary 保存实际日志路径、任务退出码、真实 run_dir、best.pth、验证最优指标及可选测试汇总。测试根据同次训练输出的确切目录和 config.json/Run ID/seed 核对权重，不搜索最新目录。只有队列结束且 exit_code 为0才表示所有计划任务成功；非零必须检查日志。队列没有自动断点恢复功能。
+- 停止队列：先核对 queue.pid 对应进程确为本队列，再 kill -TERM 该 PID。调度器停止当前独立子进程组并不再启动下一任务。强制 kill -9 调度器无法执行清理逻辑，应避免。若启动器异常留下同组子进程，或任务成功但输出身份核验失败，即使允许继续普通失败也会停止整条队列。
+- train_test 模式不在训练期间推理 test；不根据测试指标选模型、调参或重新排序。默认只训练，不访问测试推理。测试结果不用于筛选种子；统计论文结果需预先确定种子列表并如实报告失败运行。
