@@ -63,12 +63,12 @@ DATA_ROOT="${DATA_ROOT:-${PROJECT_DIR}/../../../../data/polyp/target}"
 DEVICE="${DEVICE:-cuda}"
 # 必须指定完整分割 checkpoint；测试不需要额外的 ImageNet 编码器权重，模型配置由 checkpoint 恢复。
 # 该变量是验证或测试阶段需要加载的完整分割模型文件，必须由调用者明确提供。它不同于四级共享目录下的 ImageNet 编码器权重，通常来自本项目自己的 model_pth 超参数
-# 实验目录。程序会从 checkpoint 恢复模型配置、输入尺寸及相关数据指纹，并严格检查参数名称和形状。正式测试只能使用验证规则已预先确定的第一名候选权重；不自动搜索共享目录
+# 实验目录。程序会从 checkpoint 恢复模型配置、输入尺寸及相关数据指纹，并严格检查参数名称和形状。正式测试只能使用独立验证集确定的 best.pth；不自动搜索共享目录
 # 、最新文件或测试指标最高的候选，因为这些方式可能选错模型或引入测试选择偏差。可以显式提供绝对路径，也可以使用相对项目根的路径；脚本最终解析为绝对路径，便于生成和该权重对应的独立
 # 测试输出目录。
 CKPT="${CKPT:-}"
 [[ -n "${CKPT}" && -f "${CKPT}" ]] || { echo "Specify existing CKPT" >&2; exit 2; }
-# SPLIT=val 执行验证；默认 test 只用于已固定权重的最终评价，禁止依据在线测试结果挑选最佳权重。
+# SPLIT=val 执行验证；默认 test 只用于已固定权重的最终评价，训练期间不进行测试集推理。
 # 此变量选择当前评估使用的数据划分，只接受 val 或 test。val 是独立验证集，允许用于训练过程中的模型选择和预定规则检查；test 是正式留出的评价集，不应参与选择超参
 # 数、最佳轮次或预测阈值。统一 PraNet 入口针对 ColonDB 等内部划分实验保留这一约束，不能把其他数据集作为同一内部验证集使用。专用 start_val 脚本会明确设
 # 置 val，专用 start_test_colondb 脚本设置 test。变量会传入 Python 并决定实际读取哪个数据目录，也会影响评估结果子目录名称。若原作者外部泛化协
@@ -85,7 +85,7 @@ SAVE_PROBABILITY="${SAVE_PROBABILITY:-0}"
 # OBABILITY分别在对应入口追加选项。
 EXTRA=()
 case "${SAVE_PROBABILITY}" in 1) EXTRA+=(--save-probability);; 0) ;; *) exit 2;; esac
-# 校验数据集名与测试目录；训练配置、数据指纹及 rank1 权重检查由 Python 入口执行。
+# 校验数据集名与测试目录；训练配置、数据指纹及 best.pth 与 best_validation.json 一致性检查由 Python 入口执行。
 [[ "${DATASET_NAME}" =~ ^[A-Za-z0-9_-]+$ ]] || { echo "Invalid DATASET_NAME" >&2; exit 2; }
 for kind in images masks; do
   [[ -d "${DATA_ROOT}/${DATASET_NAME}/${SPLIT}/${kind}" ]] || { echo "Missing directory: ${DATA_ROOT}/${DATASET_NAME}/${SPLIT}/${kind}" >&2; exit 2; }
