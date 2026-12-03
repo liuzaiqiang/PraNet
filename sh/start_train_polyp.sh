@@ -36,8 +36,13 @@ fi
 PYTHON_BIN="${PYTHON_BIN:-python}"
 command -v "${PYTHON_BIN}" >/dev/null
 # 选择物理 GPU；CUDA_VISIBLE_DEVICES 只暴露选定设备，PyTorch 内部 cuda:0 是可见设备的逻辑编号。
+# CUDA_VISIBLE_DEVICES决定PyTorch进程能看到哪些物理GPU，默认取CUDA_DEVICE=0。指定1时物理第二张卡通常在程序内部映射为cuda:0
+# ，不能混用物理与逻辑编号。它不会改变显卡功率，也不代表启用了多卡训练。
 export CUDA_VISIBLE_DEVICES="${CUDA_DEVICE:-0}"
+# 将Python标准输出和错误尽可能及时写入nohup日志，方便使用tail -f跟踪当前epoch及异常。缓冲设置影响日志可见性，不改变模型训练、随机种子或GPU计算语义
+# 。
 export PYTHONUNBUFFERED=1
+# 禁止Python自动加入用户级site-packages，减少系统环境或其他工程依赖污染pranet独立环境的风险。它不安装或删除软件，也不保证所有依赖版本正确。
 export PYTHONNOUSERSITE=1
 # 数据集目录名必须与公共数据目录实际名称一致，例如 ColonDB、ClinicDB、Kvasir；不要为每个模型重新划分。
 # 这是共享 Polyp 根目录下具体数据集的文件夹名称，默认 ColonDB，与 EMCAD 参考工程采用的内部划分组织方式对应。它不是数据集下载链接，也不是任意可替换的实验标签
@@ -121,6 +126,8 @@ case "${MODE}" in train|smoke) ;; *) echo "Invalid MODE" >&2; exit 2;; esac
 # 杂度数值而关闭原本参与计算的预测头。统计时输入通常为单张三通道图像，分辨率使用 IMG_SIZE，结果与训练中最大多尺度输入的计算量不同。THOP 对插值、逐元素操作及自定义计
 # 算可能统计不完整，原作者称为 FLOPs 的值也不宜擅自乘二后直接对比。若需要正式论文横向比较，还应统一统计口径、输入尺寸与工具版本。开启本选项会增加一次额外的前向及统计开销。
 PROFILE="${PROFILE:-0}"
+# 该数组保存根据显式开关生成的额外Python命令行选项，使用双引号数组展开能保留各元素边界，避免空格分割或未启用选项时传入空字符串。训练PROFILE和测试SAVE_PR
+# OBABILITY分别在对应入口追加选项。
 EXTRA=()
 case "${PROFILE}" in 1) EXTRA+=(--profile);; 0) ;; *) exit 2;; esac
 [[ -f "${PRETRAINED_WEIGHT}" ]] || { echo "Missing weight: ${PRETRAINED_WEIGHT}" >&2; exit 2; }
@@ -134,12 +141,23 @@ done
 # 在拼接日志文件名之前拒绝非法或路径穿越形式的数值。
 [[ "${IMG_SIZE}" =~ ^[0-9]+$ && "${BATCH_SIZE}" =~ ^[0-9]+$ && "${MAX_EPOCHS}" =~ ^[0-9]+$ && "${SEED}" =~ ^[0-9]+$ && "${BASE_LR}" =~ ^[0-9]+([.][0-9]+)?([eE][+-]?[0-9]+)?$ ]] || { echo "Invalid numeric hyperparameter" >&2; exit 2; }
 # 保留 EMCAD 风格：训练日志集中于项目根 logs，不埋在超参数目录最深层；唯一时间戳和随机后缀防止覆盖。
+# 以当前时间戳和随机字节组合产生本次任务唯一标识，供Python生成同一实验路径并写入配置。它不是超参数，也不作为模型筛选依据；重复运行相同配置时仍应得到独立结果。
 RUN_ID="$(date +%Y%m%d%H%M%S)_$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n')"
+# 训练日志统一放在项目根logs目录，参考EMCAD训练日志的组织习惯。权重仍进入核心超参数逐层拼接目录，两者通过相同Run ID及config关联，避免定位历史实验时混淆
+# 。
 LOG_DIR="${PROJECT_DIR}/logs"
 mkdir -p "${LOG_DIR}"
+# 这是本次任务唯一的完整日志文件。训练日志名含主要超参数和Run ID；测试日志位于具体权重对应的独立评估目录。nohup接管标准输出和标准错误，Python在后台使用St
+# reamHandler，不对同一文件重复写日志。
 LOG_FILE="${LOG_DIR}/train_${DATASET_NAME}_${MODE}__imgSize${IMG_SIZE}_batchSize${BATCH_SIZE}_lr${BASE_LR}_epo${MAX_EPOCHS}_seed${SEED}_${RUN_ID}.log"
+# 记录真实Python工作进程PID，而非仅记录启动器Shell进程。查看或停止任务前先读取文件并核对ps命令行，防止操作系统重用PID后误操作其他进程。PID文件存在不意
+# 味着模型运行成功。
 PID_FILE="${LOG_FILE%.log}.pid"
+# 用于保存Python最终退出码。0表示进程正常退出，其他数值表示异常或信号中断；没有退出码文件时可能仍在执行，也可能监护进程被外部清理。正式科研验收还必须检查具体报告及数
+# 据，不可只看退出码。
 STATUS_FILE="${LOG_FILE%.log}.exit_code"
+# 记录nohup监护Shell的PID，监护进程等待真实Python并写退出码。它与Python工作PID分离，便于排查后台任务生命周期。通常停止训练应操作确认过身份的Py
+# thon进程，而不是随意终止监护进程。
 SUPERVISOR_FILE="${LOG_FILE%.log}.supervisor.pid"
 # 以 noclobber 创建新日志，绝不覆盖旧任务日志；配置与随后 stdout/stderr 写入同一文件。
 (set -o noclobber; : > "${LOG_FILE}")
@@ -162,6 +180,8 @@ nohup env PRANET_RUN_ID="${RUN_ID}" PRANET_LAUNCH_LOG="${LOG_FILE}" bash -c '
   exit "$rc"
 ' pranet-worker "${PID_FILE}" "${STATUS_FILE}" "${PYTHON_BIN}" -u run_polyp.py "${MODE}" --dataset "${DATASET_NAME}" --data-root "${DATA_ROOT}" --pretrained "${PRETRAINED_WEIGHT}" --img-size "${IMG_SIZE}" --batch-size "${BATCH_SIZE}" --epochs "${MAX_EPOCHS}" --lr "${BASE_LR}" --workers "${NUM_WORKERS}" --seed "${SEED}" --top-n "${TOP_N}" --output-root "${OUTPUT_ROOT}" --device "${DEVICE}" "${EXTRA[@]}" \
   >> "${LOG_FILE}" 2>&1 < /dev/null &
+# $!读取最近一次后台启动的nohup监护进程PID。真实Python在监护Shell内另行启动并写入PID_FILE，因此不能将两个编号混用。启动器短暂等待PID握手后返
+# 回，不阻塞到训练完成。
 SUPERVISOR_PID=$!
 printf "%s\n" "${SUPERVISOR_PID}" > "${SUPERVISOR_FILE}"
 # 等待短暂的 PID 握手，而不是等待训练完成；启动成功不代表训练或测试已经通过。
