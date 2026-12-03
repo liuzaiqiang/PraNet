@@ -3,18 +3,22 @@ import torch.nn.functional as F
 import numpy as np
 import os, argparse
 from pathlib import Path
+from lib.project_paths import DEFAULT_AUTHOR_TEST, DEFAULT_PRETRAINED_DIR, PROJECT_ROOT
 from PIL import Image
 from lib.PraNet_Res2Net import PraNet
 from utils.dataloader import test_dataset
 
 parser = argparse.ArgumentParser()
 parser.add_argument('--testsize', type=int, default=352, help='testing size')
-parser.add_argument('--pth_path', type=str, required=True)
+parser.add_argument('--pth_path', type=str, default=str(os.environ.get('PRANET_AUTHOR_CHECKPOINT') or DEFAULT_PRETRAINED_DIR/'pranet'/'PraNet-19.pth'))
+parser.add_argument('--data_root', type=Path, default=Path(os.environ.get('AUTHOR_TEST_ROOT') or DEFAULT_AUTHOR_TEST))
+opt = parser.parse_args()
+if not Path(opt.pth_path).is_file():
+    raise FileNotFoundError(opt.pth_path)
 
 for _data_name in ['CVC-300', 'CVC-ClinicDB', 'Kvasir', 'CVC-ColonDB', 'ETIS-LaribPolypDB']:
-    data_path = str((Path(__file__).resolve().parent / '../../../../data/polyp/TestDataset' / _data_name).resolve())
-    save_path = './results/PraNet/{}/'.format(_data_name)
-    opt = parser.parse_args()
+    data_path = str(opt.data_root / _data_name)
+    save_path = str(PROJECT_ROOT / 'results' / 'PraNet' / _data_name) + os.sep
     model = PraNet(pretrained=False)
     model.load_state_dict(torch.load(opt.pth_path, map_location='cpu'), strict=True)
     model.cuda()
