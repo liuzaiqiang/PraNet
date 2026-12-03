@@ -8,6 +8,7 @@ from pathlib import Path
 from lib.project_paths import DEFAULT_AUTHOR_TEST, DEFAULT_PRETRAINED_DIR, PROJECT_ROOT
 from PIL import Image
 from lib.PraNet_Res2Net import PraNet
+from lib.load_logging import load_strict_weights, emit_load
 from utils.dataloader import test_dataset
 
 parser = argparse.ArgumentParser()
@@ -18,6 +19,7 @@ parser.add_argument('--pth_path', type=str, default=str(os.environ.get('PRANET_A
 parser.add_argument('--data_root', type=Path, default=Path(os.environ.get('AUTHOR_TEST_ROOT') or DEFAULT_AUTHOR_TEST))
 opt = parser.parse_args()
 if not Path(opt.pth_path).is_file():
+    emit_load(f'[LOAD_FAILED] role=author_checkpoint path={Path(opt.pth_path).resolve()} error=FileNotFoundError', error=True)
     raise FileNotFoundError(opt.pth_path)
 run_root = PROJECT_ROOT/'results'/'author_runs'/(datetime.now().strftime('%Y%m%d%H%M%S')+'_'+uuid.uuid4().hex[:8])
 run_root.mkdir(parents=True, exist_ok=False)
@@ -31,7 +33,7 @@ for _data_name in ['CVC-300', 'CVC-ClinicDB', 'Kvasir', 'CVC-ColonDB', 'ETIS-Lar
     model = PraNet(pretrained=False)
     # 从指定可信本地权重读取完整state_dict，先映射到CPU并严格匹配。不能通过删除不匹配参数或使用strict=False掩盖结构错误。该旧入口接受作者裸state_
     # dict，与新统一入口的完整训练checkpoint格式不同。
-    model.load_state_dict(torch.load(opt.pth_path, map_location='cpu'), strict=True)
+    load_strict_weights(model, opt.pth_path, 'author_checkpoint')
     model.cuda()
     model.eval()
 
