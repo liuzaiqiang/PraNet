@@ -69,7 +69,14 @@ DEVICE="${DEVICE:-cuda}"
 # 、最新文件或测试指标最高的候选，因为这些方式可能选错模型或引入测试选择偏差。可以显式提供绝对路径，也可以使用相对项目根的路径；脚本最终解析为绝对路径，便于生成和该权重对应的独立
 # 测试输出目录。
 CKPT="${CKPT:-}"
-[[ -n "${CKPT}" && -f "${CKPT}" ]] || { echo "Specify existing CKPT" >&2; exit 2; }
+# 无效 checkpoint 无法创建其旁边的 test_results；失败信息单独持久化到项目根 logs。
+if [[ -z "${CKPT}" || ! -f "${CKPT}" ]]; then
+  mkdir -p "${PROJECT_DIR}/logs"
+  FAILURE_LOG="$(mktemp "${PROJECT_DIR}/logs/test_load_failed_$(date +%Y%m%d_%H%M%S)_XXXXXXXX.log")"
+  printf '[LOAD_FAILED] role=segmentation_checkpoint path=%s error=missing or unspecified checkpoint\n' "${CKPT}" | tee -a "${FAILURE_LOG}" >&2
+  echo "[INFO] Failure log: ${FAILURE_LOG}" >&2
+  exit 2
+fi
 # SPLIT=val 执行验证；默认 test 只用于已固定权重的最终评价，训练期间不进行测试集推理。
 # 此变量选择当前评估使用的数据划分，只接受 val 或 test。val 是独立验证集，允许用于训练过程中的模型选择和预定规则检查；test 是正式留出的评价集，不应参与选择超参
 # 数、最佳轮次或预测阈值。统一 PraNet 入口针对 ColonDB 等内部划分实验保留这一约束，不能把其他数据集作为同一内部验证集使用。专用 start_val 脚本会明确设
@@ -89,10 +96,6 @@ EXTRA=()
 case "${SAVE_PROBABILITY}" in 1) EXTRA+=(--save-probability);; 0) ;; *) exit 2;; esac
 # 校验数据集名与测试目录；训练配置、数据指纹及 best.pth 与 best_validation.json 一致性检查由 Python 入口执行。
 [[ "${DATASET_NAME}" =~ ^[A-Za-z0-9_-]+$ ]] || { echo "Invalid DATASET_NAME" >&2; exit 2; }
-for kind in images masks; do
-  [[ -d "${DATA_ROOT}/${DATASET_NAME}/${SPLIT}/${kind}" ]] || { echo "Missing directory: ${DATA_ROOT}/${DATASET_NAME}/${SPLIT}/${kind}" >&2; exit 2; }
-done
-# 统一绝对 checkpoint 路径，使测试日志与实际权重保持同一实验目录。
 CKPT="$(realpath -- "${CKPT}")"
 # 以当前时间戳和随机字节组合产生本次任务唯一标识，供Python生成同一实验路径并写入配置。它不是超参数，也不作为模型筛选依据；重复运行相同配置时仍应得到独立结果。
 RUN_ID="$(date +%Y%m%d%H%M%S)_$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n')"
@@ -118,6 +121,11 @@ printf "[INFO] RUN_ID=%s\n" "${RUN_ID}" >> "${LOG_FILE}"
 printf '[ENV] CONDA_BASE=%s CONDA_ENV_PREFIX=%s ACTIVE=%s PYTHON=%s\n' "${CONDA_BASE}" "${CONDA_ENV_PREFIX}" "${CONDA_PREFIX:-}" "$(command -v "${PYTHON_BIN}")" >> "${LOG_FILE}"
 printf 'split=%s checkpoint=%s dataset=%s data=%s device=%s save_probability=%s\n' "${SPLIT}" "${CKPT}" "${DATASET_NAME}" "${DATA_ROOT}" "${DEVICE}" "${SAVE_PROBABILITY}" | tee -a "${LOG_FILE}"
 printf '[STARTUP] time=%s CUDA_VISIBLE_DEVICES=%s RUN_PURPOSE=%s\n' "$(date '+%F %T %z')" "${CUDA_VISIBLE_DEVICES}" "${RUN_PURPOSE:-}" | tee -a "${LOG_FILE}"
+for kind in images masks; do
+  [[ -d "${DATA_ROOT}/${DATASET_NAME}/${SPLIT}/${kind}" ]] || { echo "[LOAD_FAILED] role=dataset_directory path=${DATA_ROOT}/${DATASET_NAME}/${SPLIT}/${kind} error=missing directory" | tee -a "${LOG_FILE}" >&2; exit 2; }
+done
+# 统一绝对 checkpoint 路径，使测试日志与实际权重保持同一实验目录。
+
 # nohup 监护进程负责等待真实 Python 进程并记录退出码；关闭 SSH 后仍能继续执行（前提是服务器未主动清理会话进程）。
 # Python PID 与监护 PID 分开记录，停止任务时应向 Python PID 发送 TERM；exit_code=0 才表示程序正常退出。
 nohup env PRANET_RUN_ID="${RUN_ID}" PRANET_LAUNCH_LOG="${LOG_FILE}" bash -c '
