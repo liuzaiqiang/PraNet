@@ -51,6 +51,63 @@ PROFILE="${PROFILE:-0}"
 EXTRA=()
 case "${PROFILE}" in 1) EXTRA+=(--profile);; 0) ;; *) exit 2;; esac
 [[ -f "${PRETRAINED_WEIGHT}" ]] || { echo "Missing weight: ${PRETRAINED_WEIGHT}" >&2; exit 2; }
-printf 'mode=%s dataset=%s data=%s weight=%s device=%s img=%s batch=%s epochs=%s lr=%s seed=%s workers=%s top_n=%s output=%s\n' "${MODE}" "${DATASET_NAME}" "${DATA_ROOT}" "${PRETRAINED_WEIGHT}" "${DEVICE}" "${IMG_SIZE}" "${BATCH_SIZE}" "${MAX_EPOCHS}" "${BASE_LR}" "${SEED}" "${NUM_WORKERS}" "${TOP_N}" "${OUTPUT_ROOT}"
-# 前台 exec 保留退出状态；如需后台，调用者可用 nohup 并记录 PID。本入口不默认启动额外进程。
-exec "${PYTHON_BIN}" -u run_polyp.py "${MODE}" --dataset "${DATASET_NAME}" --data-root "${DATA_ROOT}" --pretrained "${PRETRAINED_WEIGHT}" --img-size "${IMG_SIZE}" --batch-size "${BATCH_SIZE}" --epochs "${MAX_EPOCHS}" --lr "${BASE_LR}" --workers "${NUM_WORKERS}" --seed "${SEED}" --top-n "${TOP_N}" --output-root "${OUTPUT_ROOT}" --device "${DEVICE}" "${EXTRA[@]}"
+# 检查数据目录与数据集名，避免将明显无效的任务放入后台；实际样本、权重内容和 GPU 仍由 Python 严格校验。
+[[ "${DATASET_NAME}" =~ ^[A-Za-z0-9_-]+$ ]] || { echo "Invalid DATASET_NAME" >&2; exit 2; }
+for split in train val test; do
+  for kind in images masks; do
+    [[ -d "${DATA_ROOT}/${DATASET_NAME}/${split}/${kind}" ]] || { echo "Missing directory: ${DATA_ROOT}/${DATASET_NAME}/${split}/${kind}" >&2; exit 2; }
+  done
+done
+# 保留 EMCAD 风格：训练日志集中于项目根 logs，不埋在超参数目录最深层；唯一时间戳和随机后缀防止覆盖。
+RUN_ID="$(date +%Y%m%d%H%M%S)_$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n')"
+LOG_DIR="${PROJECT_DIR}/logs"
+mkdir -p "${LOG_DIR}"
+LOG_FILE="${LOG_DIR}/train_${DATASET_NAME}_${MODE}__imgSize${IMG_SIZE}_batchSize${BATCH_SIZE}_lr${BASE_LR}_epo${MAX_EPOCHS}_seed${SEED}_${RUN_ID}.log"
+PID_FILE="${LOG_FILE%.log}.pid"
+STATUS_FILE="${LOG_FILE%.log}.exit_code"
+SUPERVISOR_FILE="${LOG_FILE%.log}.supervisor.pid"
+# 以 noclobber 创建新日志，绝不覆盖旧任务日志；配置与随后 stdout/stderr 写入同一文件。
+(set -o noclobber; : > "${LOG_FILE}")
+printf "[INFO] RUN_ID=%s\n" "${RUN_ID}" >> "${LOG_FILE}"
+printf 'mode=%s dataset=%s data=%s weight=%s device=%s img=%s batch=%s epochs=%s lr=%s seed=%s workers=%s top_n=%s output=%s\n' "${MODE}" "${DATASET_NAME}" "${DATA_ROOT}" "${PRETRAINED_WEIGHT}" "${DEVICE}" "${IMG_SIZE}" "${BATCH_SIZE}" "${MAX_EPOCHS}" "${BASE_LR}" "${SEED}" "${NUM_WORKERS}" "${TOP_N}" "${OUTPUT_ROOT}" | tee -a "${LOG_FILE}"
+# nohup 监护进程负责等待真实 Python 进程并记录退出码；关闭 SSH 后仍能继续执行（前提是服务器未主动清理会话进程）。
+# Python PID 与监护 PID 分开记录，停止任务时应向 Python PID 发送 TERM；exit_code=0 才表示程序正常退出。
+nohup env PRANET_RUN_ID="${RUN_ID}" PRANET_LAUNCH_LOG="${LOG_FILE}" bash -c '
+  pid_file=$1; status_file=$2; shift 2
+  "$@" &
+  child=$!
+  printf "%s\n" "$child" > "${pid_file}.tmp"
+  mv -f -- "${pid_file}.tmp" "$pid_file"
+  # wait 返回真实 Python 的退出码；不启用 errexit，保证失败时也能写状态文件。
+  wait "$child"
+  rc=$?
+  printf "%s\n" "$rc" > "${status_file}.tmp"
+  mv -f -- "${status_file}.tmp" "$status_file"
+  printf "[INFO] Python exit_code=%s at %s\n" "$rc" "$(date "+%F %T")"
+  exit "$rc"
+' pranet-worker "${PID_FILE}" "${STATUS_FILE}" "${PYTHON_BIN}" -u run_polyp.py "${MODE}" --dataset "${DATASET_NAME}" --data-root "${DATA_ROOT}" --pretrained "${PRETRAINED_WEIGHT}" --img-size "${IMG_SIZE}" --batch-size "${BATCH_SIZE}" --epochs "${MAX_EPOCHS}" --lr "${BASE_LR}" --workers "${NUM_WORKERS}" --seed "${SEED}" --top-n "${TOP_N}" --output-root "${OUTPUT_ROOT}" --device "${DEVICE}" "${EXTRA[@]}" \
+  >> "${LOG_FILE}" 2>&1 < /dev/null &
+SUPERVISOR_PID=$!
+printf "%s\n" "${SUPERVISOR_PID}" > "${SUPERVISOR_FILE}"
+# 等待短暂的 PID 握手，而不是等待训练完成；启动成功不代表训练或测试已经通过。
+for ((i=0; i<100; i++)); do
+  [[ -s "${PID_FILE}" || -s "${STATUS_FILE}" ]] && break
+  kill -0 "${SUPERVISOR_PID}" 2>/dev/null || break
+  sleep 0.05
+done
+echo "[INFO] RUN_ID=${RUN_ID}"
+echo "[INFO] LOG_FILE=${LOG_FILE}"
+echo "[INFO] PID_FILE=${PID_FILE}"
+echo "[INFO] SUPERVISOR_PID=${SUPERVISOR_PID}"
+echo "[INFO] EXIT_CODE_FILE=${STATUS_FILE}"
+if [[ -s "${PID_FILE}" ]]; then echo "[INFO] PID=$(cat "${PID_FILE}")"; fi
+if [[ -s "${STATUS_FILE}" ]]; then
+  rc=$(cat "${STATUS_FILE}")
+  echo "[INFO] Process already exited: ${rc}"
+  exit "${rc}"
+fi
+if [[ ! -s "${PID_FILE}" ]] || ! kill -0 "$(cat "${PID_FILE}")" 2>/dev/null; then
+  echo "[ERROR] Background Python startup not confirmed; inspect ${LOG_FILE}" >&2
+  exit 1
+fi
+echo "[INFO] Background process started; follow: tail -f \"${LOG_FILE}\""
