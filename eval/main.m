@@ -16,7 +16,11 @@ clc;
 
 % ---- 1. ResultMap Path Setting ----
 ProjectRoot = fileparts(fileparts(mfilename('fullpath')));
-ResultMapPath = [fullfile(ProjectRoot,'results') filesep];
+ResultMapPath = getenv('AUTHOR_RESULT_ROOT');
+if isempty(ResultMapPath)
+    ResultMapPath = fullfile(ProjectRoot,'results'); % 历史结果默认；新输出请显式设置 AUTHOR_RESULT_ROOT
+end
+ResultMapPath = [ResultMapPath filesep];
 Models = {'PraNet'}; %{'UNet','UNet++','PraNet','SFA'};
 modelNum = length(Models);
 
