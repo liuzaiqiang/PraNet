@@ -26,6 +26,7 @@ from utils.utils import CalParams
 
 from lib.project_paths import PROJECT_ROOT as PROJECT, DEFAULT_POLYP_ROOT as DATA_ROOT, DEFAULT_RES2NET as WEIGHT
 from lib.experiment_paths import experiment_path
+from utils.topn import validate_topn, should_enter, insert_entry, candidate_name
 EXTENSIONS = {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp"}
 SCALES = (0.75, 1.0, 1.25)
 RESAMPLE = getattr(Image, "Resampling", Image)
@@ -196,7 +197,7 @@ def sync(device):
 
 # 在原始图像空间计算统一二分类指标。输入pred和gt是二值掩膜，prob为用于当前预测的归一化连续分数。TP、TN、FP、FN由逐像素逻辑运算得到；重叠指标、查准率、查全
 # 率及表面距离采用EMCAD参考约定。不可定义的单边空表面距离记录NaN，汇总时报告有效样本数，不能静默视作完美分割。
-def metrics(pred,gt,prob):
+def metrics(pred,gt,prob,compute_surface=True):
     """与 EMCAD binary_metrics 的重叠、空掩膜及 MedPy 表面距离规则对应。"""
     p,g = pred.astype(bool),gt.astype(bool)
     # 根据预测与真值的布尔交集分别统计正确前景和正确背景像素数。转为整数后便于CSV和JSON记录。这里不能使用归一化概率直接作为布尔值，否则非零概率可能被当作前景；必须先应用
@@ -209,9 +210,9 @@ def metrics(pred,gt,prob):
     hd,assd = float("nan"),float("nan")
     # 只有预测与真值均含前景时，两者表面距离才具有通常的定义。此时使用MedPy的HD95和ASSD实现，默认原图像素单位，不虚构毫米间距。两空与单空应分别处理并记录，否则均值
     # 会被不合理的零值或无穷值污染。
-    if p.any() and g.any():
+    if compute_surface and p.any() and g.any():
         hd,assd = float(surface.hd95(p,g)),float(surface.assd(p,g))
-    elif not p.any() and not g.any():
+    elif compute_surface and not p.any() and not g.any():
         hd=assd=0.
     return dict(dice=2*tp/d if d else 1.,iou=tp/u if u else 1.,
         precision=tp/(tp+fp) if tp+fp else float(not g.any()),
@@ -263,7 +264,7 @@ def write_rows(path,rows):
 @torch.inference_mode()
 # 依次读取验证或测试样本，使用与训练对应的模型及预处理进行预测，恢复到原始图像尺寸并计算逐样本指标。验证可以受smoke限制，正式评估应覆盖固定划分的完整样本。这里的输出文
 # 件与行级指标使用同一个ID，避免单纯依赖目录排序导致定性图错配。
-def evaluate(model,ds,device,limit=0,folder=None,save_prob=False):
+def evaluate(model,ds,device,limit=0,folder=None,save_prob=False,compute_surface=True):
     # 将模型切换为评估模式，冻结BN运行统计并关闭训练态随机行为。仅关闭梯度不能替代该操作；若未调用eval，模型仍可能根据验证或测试样本改变BN缓冲区，导致指标不可复现及数据
     # 泄漏。
     model.eval()
@@ -290,7 +291,7 @@ def evaluate(model,ds,device,limit=0,folder=None,save_prob=False):
         # 使用预先固定的0.5阈值生成正式二值预测掩膜。这个掩膜同时进入指标计算及可视化保存，避免论文展示图经过未报告的后处理。不得根据测试GT调整阈值，或对FP/FN区域进行人工
         # 形态学修补。
         pred=(prob>=.5).astype(np.uint8)
-        row={"id":key,**metrics(pred,gt,prob),"forward_seconds":elapsed}
+        row={"id":key,**metrics(pred,gt,prob,compute_surface=compute_surface),"forward_seconds":elapsed}
         if ds.split=="val":
             target=np.asarray(Image.fromarray(gt*255).resize((ds.size,ds.size),RESAMPLE.BILINEAR),dtype=np.float32)/255
             target=torch.from_numpy(target[None,None].copy()).to(device)
@@ -307,6 +308,36 @@ def evaluate(model,ds,device,limit=0,folder=None,save_prob=False):
         stats[k]={"mean":float(good.mean()) if len(good) else None,
                   "std":float(good.std()) if len(good) else None,"defined":int(len(good))}
     return rows,stats
+
+
+def state_fingerprint(model):
+    """逐项哈希完整 state_dict（含 BN 运行统计），检查评估前后模型状态完全相同。"""
+    digest=hashlib.sha256()
+    for name,tensor in model.state_dict().items():
+        value=tensor.detach().cpu().contiguous()
+        digest.update(name.encode("utf-8"))
+        digest.update(str(value.dtype).encode("ascii"))
+        digest.update(str(tuple(value.shape)).encode("ascii"))
+        digest.update(value.numpy().tobytes())
+    return digest.hexdigest()
+
+
+def evaluate_readonly(model,ds,device,**kwargs):
+    """只读完整评估：无优化器接口、无 backward；核验参数及缓冲区，恢复训练随机数状态。"""
+    before=state_fingerprint(model)
+    python_rng=random.getstate()
+    numpy_rng=np.random.get_state()
+    cuda_devices=[device.index if device.index is not None else torch.cuda.current_device()] if device.type=="cuda" else []
+    try:
+        with torch.random.fork_rng(devices=cuda_devices), torch.inference_mode():
+            model.eval()
+            result=evaluate(model,ds,device,**kwargs)
+    finally:
+        random.setstate(python_rng)
+        np.random.set_state(numpy_rng)
+    if before!=state_fingerprint(model):
+        raise RuntimeError("Evaluation mutated model parameters or buffers; refusing checkpoint")
+    return result
 
 
 # 保存完整训练状态而不只是一个网络权重张量字典。checkpoint包括模型参数与缓冲区、Adam优化器状态、epoch、实验配置、验证排行及部分随机状态，便于核对训练来源
@@ -336,7 +367,10 @@ def options():
     p.add_argument("--lr",type=float,default=1e-4)
     p.add_argument("--seed",type=int,default=2222)
     p.add_argument("--workers",type=int,default=4)
-    p.add_argument("--top-n",type=int,default=3)
+    p.add_argument("--top-n",type=int,default=3,help="maximum dynamic validation-ranked candidates")
+    p.add_argument("--topn-enabled",type=int,choices=[0,1],default=1)
+    p.add_argument("--topn-threshold",type=float,default=0.,help="inclusive validation Dice percentage")
+    p.add_argument("--topn-test-enabled",type=int,choices=[0,1],default=1,help="full online test for each admitted candidate; never rank by test")
     p.add_argument("--device",default="cuda")
     p.add_argument("--save-probability",action="store_true")
     p.add_argument("--profile",action="store_true")
@@ -351,6 +385,7 @@ def main():
         raise ValueError("Invalid dataset directory name")
     if a.img_size<64 or a.img_size%32 or min(a.batch_size,a.epochs,a.top_n)<1 or a.lr<=0 or a.workers<0:
         raise ValueError("Invalid training configuration")
+    validate_topn(a.topn_enabled,a.top_n,a.topn_threshold)
     device=torch.device(a.device)
     if device.type=="cuda" and not torch.cuda.is_available():
         raise RuntimeError("CUDA required but not available")
@@ -419,7 +454,9 @@ def main():
     config.update(run_id=runid,launcher_log=launch_log,manifest=manifests,weight_sha256=sha(a.pretrained),
         git_commit=subprocess.check_output(["git","rev-parse","HEAD"],cwd=PROJECT,text=True).strip(),
         torch_version=str(torch.__version__),cuda_version=torch.version.cuda,scales=SCALES,
-        threshold=.5,postprocess="sigmoid then per-image minmax",selection="val dice desc; earlier epoch tie")
+        threshold=.5,postprocess="sigmoid then per-image minmax",selection="val dice desc; earlier epoch tie; test metrics observation only",
+        online_test_observation=bool(a.mode=="train" and a.topn_enabled and a.topn_test_enabled),
+        test_metrics_used_for_ranking=False)
     for k,v in list(config.items()):
         if isinstance(v,Path):
             config[k]=str(v.resolve())
@@ -457,6 +494,10 @@ def main():
     val=Polyp(root,"val",a.img_size)
     ranking=[]
     history=[]
+    candidate_history=[]
+    json_write(folder/"topn.json",ranking)
+    # test 数据只在候选入榜后实例化，smoke 和关闭在线测试的运行不进行 test 推理。
+    online_test=a.mode=="train" and bool(a.topn_enabled and a.topn_test_enabled)
     for epoch in range(1,(1 if a.mode=="smoke" else a.epochs)+1):
         model.train()
         start=time.perf_counter()
@@ -524,27 +565,67 @@ def main():
         sync(device)
         train_seconds=time.perf_counter()-start
         peak=torch.cuda.max_memory_allocated(device) if device.type=="cuda" else None
+        # 先执行每轮验证，仅计算重叠指标，不进行昂贵的表面距离计算；验证不更新权重。
         val_start=time.perf_counter()
-        rows,stats=evaluate(model,val,device,limit=1 if a.mode=="smoke" else 0)
+        rows,stats=evaluate_readonly(model,val,device,limit=1 if a.mode=="smoke" else 0,compute_surface=False)
         val_seconds=time.perf_counter()-val_start
         dice=stats["dice"]["mean"]
-        record={"epoch":epoch,"train_loss":loss_sum/steps,"train_dice_raw_sigmoid":float(np.mean(train_dice)),"val_loss":stats["val_loss"]["mean"],"val_dice":dice,"val_iou":stats["iou"]["mean"],"val_hd95":stats["hd95"]["mean"],"val_seconds":val_seconds,"train_seconds":train_seconds,"peak_allocated_bytes":peak}
+        if dice is None or not math.isfinite(dice):
+            raise ValueError("Non-finite validation Dice")
+        record={"epoch":epoch,"train_loss":loss_sum/steps,"train_dice_raw_sigmoid":float(np.mean(train_dice)),
+                "val_loss":stats["val_loss"]["mean"],"val_dice":dice,"val_iou":stats["iou"]["mean"],
+                "val_hd95":None,"val_seconds":val_seconds,"train_seconds":train_seconds,"peak_allocated_bytes":peak,
+                "topn_admitted":0,"test_dice":None,"test_hd95":None,"test_iou":None,"test_assd":None,
+                "test_surface_defined":None,"test_samples":None,"test_seconds":None}
+        write_rows(folder/f"val_epoch_{epoch:03}.csv",rows)
+        # 参考 EMCAD Synapse：榜未满则允许同分进入，榜满必须严格超越榜尾。关闭 TopN 时仅保留 best.pth。
+        capacity=a.top_n if a.topn_enabled else 1
+        threshold=a.topn_threshold if a.topn_enabled and a.mode!="smoke" else 0.
+        admitted=should_enter(dice,ranking,capacity,threshold)
+        if admitted:
+            record["topn_admitted"]=1
+            filename=f"epoch_{epoch:03}.pth" if a.topn_enabled else "best.pth"
+            new={"epoch":epoch,"dice":dice,"val_dice":dice,"file":filename,
+                 "test_dice":None,"test_hd95":None,"test_iou":None,"test_assd":None,
+                 "test_surface_defined":None,"test_samples":None,"test_seconds":None}
+            if online_test:
+                logging.info("TOPN_TEST_START epoch=%d val_dice=%.8f",epoch,dice)
+                test=Polyp(root,"test",a.img_size)
+                test_start=time.perf_counter()
+                # 无 limit，无 optimizer，无 backward；固定本轮模型，逐张评估完整 test。
+                test_rows,test_stats=evaluate_readonly(model,test,device,compute_surface=True)
+                if len(test_rows)!=len(test):
+                    raise RuntimeError("Incomplete TopN test evaluation")
+                test_seconds=time.perf_counter()-test_start
+                new.update(test_dice=test_stats["dice"]["mean"],test_hd95=test_stats["hd95"]["mean"],
+                           test_iou=test_stats["iou"]["mean"],test_assd=test_stats["assd"]["mean"],
+                           test_surface_defined=test_stats["hd95"]["defined"],test_samples=len(test_rows),test_seconds=test_seconds)
+                filename=candidate_name(epoch,new["test_dice"],new["test_hd95"])
+                new["file"]=filename
+                test_folder=folder/"topn_test"/f"epoch_{epoch:03}"
+                test_folder.mkdir(parents=True,exist_ok=False)
+                write_rows(test_folder/"metrics.csv",test_rows)
+                json_write(test_folder/"summary.json",{"epoch":epoch,"val_dice":dice,"split":"test",
+                           "state_unchanged":True,"ranking_metric":"val_dice","samples":len(test_rows),"metrics":test_stats})
+                logging.info("TOPN_TEST_RESULT epoch=%d entry=%s",epoch,new)
+                record.update({k:v for k,v in new.items() if k.startswith("test_")})
+            # 注意：new["dice"] 始终是验证 Dice，文件名中的 test Dice/HD95 绝不用于排序。
+            next_rank,evicted=insert_entry(ranking,new,capacity)
+            save_ckpt(folder/filename,model,optimizer,epoch,config,next_rank)
+            candidate_history.append(new.copy())
+            write_rows(folder/"topn_history.csv",candidate_history)
+            # 先原子发布新榜单，再移除本次运行中被淘汰的权重；历史指标与测试记录永不随权重删除。
+            json_write(folder/"topn.json",next_rank)
+            for old in evicted:
+                if old["file"]!=filename:
+                    (folder/old["file"]).unlink()
+                    logging.info("TOPN_EVICT epoch=%s file=%s val_dice=%s",old["epoch"],old["file"],old["dice"])
+            ranking=next_rank
+            logging.info("TOPN_ADMITTED epoch=%d file=%s val_dice=%.8f",epoch,filename,dice)
+        else:
+            logging.info("TOPN_REJECTED epoch=%d val_dice=%.8f",epoch,dice)
         history.append(record)
         write_rows(folder/"history.csv",history)
-        write_rows(folder/f"val_epoch_{epoch:03}.csv",rows)
-        filename=f"epoch_{epoch:03}.pth"
-        new={"epoch":epoch,"dice":dice,"file":filename}
-        # 按照独立验证集Dice从大到小排列候选，同分优先较早epoch，截取预先配置的TopN。只有当前运行新目录中的落选候选可被清理，不访问其他实验权重。排行写入文件便于正式测
-        # 试选择唯一验证最优权重。
-        next_rank=sorted(ranking+[new],key=lambda r:(-r["dice"],r["epoch"]))[:a.top_n]
-        if new in next_rank:
-            save_ckpt(folder/filename,model,optimizer,epoch,config,next_rank)
-            # 只清理本次新建实验目录中失去候选资格的权重，不接触历史实验。
-            for old in ranking:
-                if old not in next_rank:
-                    (folder/old["file"]).unlink()
-        ranking=next_rank
-        json_write(folder/"topn.json",ranking)
         save_ckpt(folder/"latest.pth",model,optimizer,epoch,config,ranking)
         logging.info("epoch summary=%s topn=%s",record,ranking)
     if a.mode=="smoke":
