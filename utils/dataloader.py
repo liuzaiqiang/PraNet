@@ -1,7 +1,33 @@
 import os
+from pathlib import Path
+import numpy as np
 from PIL import Image
 import torch.utils.data as data
 import torchvision.transforms as transforms
+
+
+def paired_files(image_root, gt_root):
+    """按唯一 stem 对齐并严格检查尺寸，不再依赖排序或静默删除异常样本。"""
+    def index(root):
+        result = {}
+        for p in sorted(Path(root).iterdir()):
+            if p.is_file() and p.suffix.lower() in {'.jpg', '.jpeg', '.png', '.tif', '.tiff', '.bmp'}:
+                k = p.stem.casefold()
+                if k in result:
+                    raise ValueError(f'Duplicate sample ID: {result[k]} and {p}')
+                result[k] = p
+        if not result:
+            raise ValueError(f'Empty image directory: {root}')
+        return result
+    images, masks = index(image_root), index(gt_root)
+    if images.keys() != masks.keys():
+        raise ValueError(f'Unpaired samples: {images.keys()-masks.keys()} / {masks.keys()-images.keys()}')
+    pairs = [(str(images[k]), str(masks[k])) for k in sorted(images)]
+    for ip, mp in pairs:
+        with Image.open(ip) as im, Image.open(mp) as gt:
+            if im.size != gt.size:
+                raise ValueError(f'Image/mask size mismatch: {ip} / {mp}')
+    return [p[0] for p in pairs], [p[1] for p in pairs]
 
 
 class PolypDataset(data.Dataset):
@@ -10,11 +36,7 @@ class PolypDataset(data.Dataset):
     """
     def __init__(self, image_root, gt_root, trainsize):
         self.trainsize = trainsize
-        self.images = [image_root + f for f in os.listdir(image_root) if f.endswith('.jpg') or f.endswith('.png')]
-        self.gts = [gt_root + f for f in os.listdir(gt_root) if f.endswith('.png')]
-        self.images = sorted(self.images)
-        self.gts = sorted(self.gts)
-        self.filter_files()
+        self.images, self.gts = paired_files(image_root, gt_root)
         self.size = len(self.images)
         self.img_transform = transforms.Compose([
             transforms.Resize((self.trainsize, self.trainsize)),
@@ -33,17 +55,11 @@ class PolypDataset(data.Dataset):
         return image, gt
 
     def filter_files(self):
-        assert len(self.images) == len(self.gts)
-        images = []
-        gts = []
-        for img_path, gt_path in zip(self.images, self.gts):
-            img = Image.open(img_path)
-            gt = Image.open(gt_path)
-            if img.size == gt.size:
-                images.append(img_path)
-                gts.append(gt_path)
-        self.images = images
-        self.gts = gts
+        # 保留兼容方法；构造函数已严格校验配对与尺寸。
+        for ip, mp in zip(self.images, self.gts):
+            with Image.open(ip) as im, Image.open(mp) as gt:
+                if im.size != gt.size:
+                    raise ValueError(f'Image/mask size mismatch: {ip} / {mp}')
 
     def rgb_loader(self, path):
         with open(path, 'rb') as f:
@@ -53,8 +69,10 @@ class PolypDataset(data.Dataset):
     def binary_loader(self, path):
         with open(path, 'rb') as f:
             img = Image.open(f)
-            # return img.convert('1')
-            return img.convert('L')
+            raw = np.asarray(img.convert('L'))
+            if not np.isin(raw, [0, 1, 255]).all():
+                raise ValueError(f'Unexpected mask values: {path}')
+            return Image.fromarray((raw != 0).astype(np.uint8) * 255)
 
     def resize(self, img, gt):
         assert img.size == gt.size
@@ -84,10 +102,7 @@ def get_loader(image_root, gt_root, batchsize, trainsize, shuffle=True, num_work
 class test_dataset:
     def __init__(self, image_root, gt_root, testsize):
         self.testsize = testsize
-        self.images = [image_root + f for f in os.listdir(image_root) if f.endswith('.jpg') or f.endswith('.png')]
-        self.gts = [gt_root + f for f in os.listdir(gt_root) if f.endswith('.tif') or f.endswith('.png')]
-        self.images = sorted(self.images)
-        self.gts = sorted(self.gts)
+        self.images, self.gts = paired_files(image_root, gt_root)
         self.transform = transforms.Compose([
             transforms.Resize((self.testsize, self.testsize)),
             transforms.ToTensor(),
